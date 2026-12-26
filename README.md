@@ -94,6 +94,8 @@ Anything else is rejected with an error saying what is not supported, before any
 * Filters between variables (e.g., `FILTER (?a = ?b)`), and on a variable that is only a _subject_.
 * Object-to-object joins, and a predicate used twice with the same subject.
 * Grouping by, or aggregating, a _subject_ variable.
+* Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
+* Mappings whose `rr:template` ends with several attributes, e.g. `http://example.com/{country}-{nr}`.
 * `TRANSFORM` on a join that the query does not have.
 
 Some results still differ from standard SPARQL:
@@ -163,7 +165,7 @@ git clone https://github.com/logicalfarhad/Squerall.git
 cd Squerall
 mvn package
 ```
-This also runs the tests, `mvn test` runs only them. You find *squerall-1.0.0.jar* in the `target` folder.
+This also runs the tests, `mvn test` runs only them. You find *squerall-1.0.0.jar* in the `target` folder. It does not include Spark, which `spark-submit` provides.
 
 ### Running
 Squerall takes the following arguments, in this order:
