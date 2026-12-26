@@ -31,14 +31,13 @@ object SupportedFragment {
     val triples = elements.flatMap(triplesOf).distinct
     checkTriples(triples)
 
-    val filtered = elements.collect { case element: ElementFilter => checkFilter(element.getExpr) }
+    val filtered = elements.collect { case element: ElementFilter => variablesOf(element.getExpr) }.flatten
     checkVariables(query, triples, filtered)
   }
 
   private def checkClauses(query: Query): Unit = {
     if (!query.isSelectType) unsupported("only SELECT queries are")
     if (query.hasDatasetDescription) unsupported("FROM")
-    if (query.hasHaving) unsupported("HAVING")
     if (query.hasOffset) unsupported("OFFSET")
     if (query.hasValues) unsupported("VALUES")
     if (query.hasGroupBy && !query.getGroupBy.getExprs.isEmpty) unsupported("GROUP BY an expression, only variables")
@@ -86,8 +85,8 @@ object SupportedFragment {
       if (!predicate.isURI) unsupported(s"the variable predicate $predicate")
       if (predicate == RdfTypeNode) {
         if (!obj.isURI) unsupported(s"rdf:type followed by $obj, only by a class")
-      } else if (!obj.isVariable)
-        unsupported(s"the constant object $obj, use a variable and FILTER instead")
+      } else if (obj.isLiteral) checkConstant(NodeValue.makeNode(obj))
+      else if (!obj.isVariable) unsupported(s"the IRI $obj as an object, only variables and literals")
       if (subject == obj) unsupported(s"$subject being both the subject and the object of a triple")
     })
 
@@ -97,7 +96,7 @@ object SupportedFragment {
     }
 
     val subjects = triples.map(_.getSubject).toSet
-    attributes.groupBy(_.getObject).foreach { case (obj, same) =>
+    attributes.filter(_.getObject.isVariable).groupBy(_.getObject).foreach { case (obj, same) =>
       if (same.size > 1 && !subjects(obj)) unsupported(
         s"joining objects. $obj is the object of several triples, so it also has to be the subject of one")
     }
@@ -114,6 +113,10 @@ object SupportedFragment {
     if (query.hasGroupBy) query.getGroupBy.getVars.asScala.map(_.toString).foreach(variable =>
       if (subjects(variable)) unsupported(s"GROUP BY $variable, which is the subject of a triple"))
 
+    val computed = query.getGroupBy.getVars.asScala ++ query.getProject.getExprs.keySet.asScala
+    query.getHavingExprs.asScala.flatMap(variablesOf).foreach(variable =>
+      if (!computed.exists(_.toString == variable)) unsupported(s"HAVING on $variable, which is neither in GROUP BY nor an aggregation"))
+
     // Other expressions are rejected when looking for their column
     val sorted = Option(query.getOrderBy).toSeq.flatMap(_.asScala).map(_.expression).filter(_.isVariable).map(_.asVar)
     sorted.filter(variable => all(variable.toString)).foreach(variable => {
@@ -128,21 +131,25 @@ object SupportedFragment {
       if (!all(variable)) unsupported(s"selecting $variable, which is not in any triple"))
   }
 
-  /** @return the variable being filtered */
-  private def checkFilter(expression: Expr): String = expression match {
-    case comparison: ExprFunction2 if Comparisons(comparison.getOpName) &&
-      comparison.getArg1.isVariable && comparison.getArg2.isConstant =>
-      checkConstant(comparison.getArg2.getConstant)
-      comparison.getArg1.asVar.toString
+  /** Checks a condition of FILTER or HAVING, and returns its variables. Those inside aggregations are checked apart */
+  private def variablesOf(condition: Expr): Seq[String] = condition match {
+    case and: E_LogicalAnd => variablesOf(and.getArg1) ++ variablesOf(and.getArg2)
+    case or: E_LogicalOr => variablesOf(or.getArg1) ++ variablesOf(or.getArg2)
+    case not: E_LogicalNot => variablesOf(not.getArg)
+    case comparison: ExprFunction2 if Comparisons(comparison.getOpName) =>
+      Seq(comparison.getArg1, comparison.getArg2).flatMap {
+        case operand if operand.isVariable => Seq(operand.asVar.toString)
+        case operand if operand.isConstant => checkConstant(operand.getConstant); Nil
+        case _: ExprAggregator => Nil
+        case operand => unsupported(s"$operand in FILTER or HAVING, only variables, constants and aggregations")
+      }
     case regex: E_Regex => regex.getArgs.asScala.filter(_ != null) match {
       case Seq(variable, pattern) if variable.isVariable && pattern.isConstant && pattern.getConstant.isString =>
         checkLikePattern(pattern.getConstant.getString)
-        checkConstant(pattern.getConstant)
-        variable.asVar.toString
-      case _ => unsupported(s"FILTER $expression, regex only takes a variable and a pattern")
+        Seq(variable.asVar.toString)
+      case _ => unsupported(s"FILTER $condition, regex only takes a variable and a pattern")
     }
-    case _ => unsupported(s"FILTER $expression. It has to compare a variable with a constant, in this order. " +
-      "Write conditions linked by && as several filters")
+    case _ => unsupported(s"$condition in FILTER or HAVING, only comparisons and regex, linked by &&, || and !")
   }
 
   /** Patterns are those of SQL LIKE, so real regular expressions would match something else */
@@ -151,6 +158,6 @@ object SupportedFragment {
       unsupported(s"""the regular expression "$pattern". Use % for any characters and _ for a single one, e.g. "%text%"""")
 
   private def checkConstant(value: NodeValue): Unit =
-    if (!value.isNumber && !value.isBoolean && !(value.isString && !value.getString.exists("\"\\".contains(_))))
-      unsupported(s"$value in a FILTER, only numbers, booleans and strings without \\ and double quotes")
+    if (!value.isNumber && !value.isBoolean && !value.isString)
+      unsupported(s"$value as a constant, only numbers, booleans and strings")
 }

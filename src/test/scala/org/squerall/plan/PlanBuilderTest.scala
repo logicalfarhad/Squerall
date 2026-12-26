@@ -51,6 +51,32 @@ class PlanBuilderTest {
       Project(Filter(Values, Comparison(v("l"), Comparison.Equal, TextConstant("Bolt"))), Seq(v("v"))),
       build("SELECT ?v WHERE { ?p ex:label ?l . FILTER(?l = \"Bolt\") ?p ex:value ?v }"))
 
+  @Test def filtersByConstantObjects(): Unit =
+    assertEquals(
+      Project(Filter(Filter(
+        scan(Product, "p" -> "id", "p.0" -> "label", "p.1" -> "value", "m" -> "producer"),
+        Comparison(v("p.0"), Comparison.Equal, TextConstant("Bolt"))), Comparison(v("p.1"), Comparison.Equal, NumberConstant(5))),
+        Seq(v("m"))),
+      build("SELECT ?m WHERE { ?p ex:label \"Bolt\" ; ex:value 5 ; ex:producer ?m }"))
+
+  @Test def combinesConditions(): Unit =
+    assertEquals(
+      Project(Filter(Values, Or(
+        And(Comparison(v("v"), Comparison.Greater, NumberConstant(4)), Not(Like(v("l"), "%ol%"))),
+        Comparison(NumberConstant(1), Comparison.LessOrEqual, v("v")))), Seq(v("l"))),
+      build("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v > 4 && !regex(?l, \"%ol%\") || 1 <= ?v) }"))
+
+  @Test def filtersGroups(): Unit = {
+    val count = AggregateColumn(v("c"), "count", v("p"))
+    val sum = AggregateColumn(v(".1"), "sum", v("v"))
+    assertEquals(
+      Project(Filter(
+        Aggregate(Values, Seq(v("l")), Seq(count, sum)),
+        And(Comparison(v("c"), Comparison.Greater, NumberConstant(1)), Comparison(v(".1"), Comparison.Less, NumberConstant(9)))),
+        Seq(v("l"), v("c"))),
+      build("SELECT ?l (COUNT(?p) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l HAVING (COUNT(?p) > 1 && SUM(?v) < 9)"))
+  }
+
   @Test def joinsOnSharedVariables(): Unit = {
     val plan = build("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n }")
     val join = Join(scan(Product, "p" -> "id", "l" -> "label", "m" -> "producer"), Names)
@@ -62,7 +88,7 @@ class PlanBuilderTest {
   @Test def comparesPredicatesHavingTheSameObject(): Unit =
     assertEquals(
       Project(Join(
-        Filter(scan(Product, "p" -> "id", "m" -> "producer", "m.1" -> "altProducer"), Comparison(v("m"), Comparison.Equal, v("m.1"))),
+        Filter(scan(Product, "p" -> "id", "m" -> "producer", "p.1" -> "altProducer"), Comparison(v("p.1"), Comparison.Equal, v("m"))),
         Names), Seq(v("n"))),
       build("SELECT ?n WHERE { ?p ex:producer ?m ; ex:altProducer ?m . ?m ex:name ?n }"))
 

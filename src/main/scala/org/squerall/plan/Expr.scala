@@ -19,6 +19,12 @@ case class Comparison(left: Expr, operator: Comparison.Operator, right: Expr) ex
 /** @param pattern as in SQL LIKE, where % matches any characters and _ a single one */
 case class Like(input: Expr, pattern: String) extends Expr
 
+case class And(left: Expr, right: Expr) extends Expr
+
+case class Or(left: Expr, right: Expr) extends Expr
+
+case class Not(input: Expr) extends Expr
+
 object Comparison {
 
   /** @param symbol the same in SPARQL and in SQL */

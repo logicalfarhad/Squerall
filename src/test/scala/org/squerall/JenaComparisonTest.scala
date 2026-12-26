@@ -89,6 +89,52 @@ class JenaComparisonTest {
     assertSame("SELECT ?v WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?l = \"Driller's\") }")
   }
 
+  @Test def combinesConditions(): Unit = {
+    def assertFilter(condition: String): Unit =
+      assertSame(s"SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v ; ex:country ?c . FILTER($condition) }")
+
+    assertFilter("?v > 5 && ?v < 20")
+    assertFilter("?v = 5 || ?v = 20")
+    assertFilter("!(?v = 5)")
+    assertFilter("5 < ?v")
+    assertFilter("?c = \"DE\" && ?v = 5 || ?c = \"FR\" && !(?v = 9)")
+    assertFilter("(?c = \"DE\" || ?v = 20) && ?v != 5")
+    assertFilter("!regex(?l, \"%o%\") || ?v = 5")
+    assertFilter("?l != 'a\"b' && ?l != 'a\\\\' && ?l != 'Driller\\'s'")
+  }
+
+  @Test def comparesVariables(): Unit = {
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m ; ex:altProducer ?a . FILTER(?m = ?a) }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m ; ex:altProducer ?a . FILTER(?m != ?a) }")
+    assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n . FILTER(?l < ?n) }")
+  }
+
+  @Test def conditionsOnMissingValues(): Unit = {
+    // Comments may be missing. Being neither equal nor different, only the other condition counts
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:comment ?c . FILTER(!(?c = \"Shiny\")) }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:comment ?c . FILTER(?c != \"Shiny\" && ?l != \"Bolt\") }")
+  }
+
+  @Test def constantObjects(): Unit = {
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:country \"DE\" }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value 10 }")
+    assertSame("SELECT ?t ?l WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:country \"DE\" ; ex:value 5 }")
+    assertSame("SELECT ?t WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:producer ?m . ?m a ex:Producer ; ex:name \"Acme\" }")
+  }
+
+  @Test def filtersGroups(): Unit = {
+    def assertHaving(modifiers: String, select: String = "?m (COUNT(?l) AS ?n)"): Unit =
+      assertSame(s"SELECT $select WHERE { ?p ex:label ?l ; ex:value ?v ; ex:producer ?m } GROUP BY ?m $modifiers")
+
+    assertHaving("HAVING (COUNT(?l) > 1)")
+    assertHaving("HAVING (?n = 1)")
+    assertHaving("HAVING (SUM(?v) > 9 && COUNT(?l) < 2)")
+    assertHaving("HAVING (SUM(?v) > 9) ORDER BY DESC(COUNT(?l))")
+    assertHaving("HAVING (COUNT(?l) = 1)", "?m")
+    assertHaving("ORDER BY DESC(SUM(?v))", "?m (COUNT(?l) AS ?n)")
+    assertHaving("HAVING (COUNT(?l) > 1)", "(COUNT(?l) AS ?n) (COUNT(?l) AS ?o) ?m")
+  }
+
   @Test def joins(): Unit = {
     assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
     assertSame("SELECT ?t ?l ?n WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
@@ -141,6 +187,16 @@ class JenaComparisonTest {
     assertKnownDifference("SELECT ?c (MAX(?v) AS ?m) WHERE { ?p ex:country ?c ; ex:value ?v } GROUP BY ?c ORDER BY ?c")(
       Seq("DE", "5"), Seq("FR", "9"))(
       Seq("DE", "10"), Seq("FR", "20"))
+
+  @Test def comparesVariablesOfCsvFilesAsText(): Unit =
+    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v ; ex:weight ?w . FILTER(?v < ?w) }")(
+      Seq("Anvil"), Seq("Bolt"))(
+      Seq("Bolt"))
+
+  @Test def roundsDecimalsOfCsvFilesComparedWithIntegers(): Unit =
+    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:weight ?w . FILTER(?w > 5) }")(
+      Seq("Anvil"))(
+      Seq("Anvil"), Seq("Bolt"))
 
   @Test def joinsDifferentEntitiesHavingTheSameId(): Unit =
     // Person 100 is not producer 100
@@ -197,7 +253,7 @@ object JenaComparisonTest {
         for (((column, kind), value) <- columns.zip(values) if value.nonEmpty) {
           val node: RDFNode = kind match {
             case Text => model.createLiteral(value)
-            case Number => model.createTypedLiteral(value, XSDDatatype.XSDinteger)
+            case Number => model.createTypedLiteral(value, if (value.contains(".")) XSDDatatype.XSDdecimal else XSDDatatype.XSDinteger)
             case Reference(table) => model.createResource(iri(table, value))
           }
           subject.addProperty(model.createProperty(Namespace + column), node)
@@ -207,13 +263,13 @@ object JenaComparisonTest {
 
   private val Tables = Seq(
     Table("Product",
-      Seq("label" -> Text, "value" -> Number, "code" -> Text, "country" -> Text, "comment" -> Text,
+      Seq("label" -> Text, "value" -> Number, "weight" -> Number, "code" -> Text, "country" -> Text, "comment" -> Text,
         "producer" -> Reference("Producer"), "altProducer" -> Reference("Producer")),
       Seq(
-        Seq("1", "Bolt", "5", "d", "DE", "Shiny", "100", "100"),
-        Seq("2", "Anvil", "10", "c", "DE", "", "101", "100"),
-        Seq("3", "Crate", "20", "b", "FR", "", "100", "101"),
-        Seq("4", "Driller's", "9", "a", "FR", "Sharp", "102", "102"))),
+        Seq("1", "Bolt", "5", "5.5", "d", "DE", "Shiny", "100", "100"),
+        Seq("2", "Anvil", "10", "7", "c", "DE", "", "101", "100"),
+        Seq("3", "Crate", "20", "1", "b", "FR", "", "100", "101"),
+        Seq("4", "Driller's", "9", "2", "a", "FR", "Sharp", "102", "102"))),
     Table("Producer", Seq("name" -> Text), Seq(Seq("100", "Acme"), Seq("101", "Bosch"), Seq("102", "Cogs"))),
     Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"))),
     Table("Review", Seq("title" -> Text, "product" -> Reference("Product")),

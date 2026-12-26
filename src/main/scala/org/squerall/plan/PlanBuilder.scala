@@ -5,7 +5,8 @@ import org.apache.jena.query.{Query, QueryFactory, SortCondition}
 import org.apache.jena.shared.JenaException
 import org.apache.jena.sparql.algebra.op._
 import org.apache.jena.sparql.algebra.{Algebra, Op}
-import org.apache.jena.sparql.expr.{E_Regex, ExprAggregator, ExprFunction2, NodeValue, Expr => JenaExpr}
+import org.apache.jena.sparql.core.Var
+import org.apache.jena.sparql.expr.{E_LogicalAnd, E_LogicalNot, E_LogicalOr, E_Regex, ExprAggregator, ExprFunction2, NodeValue, Expr => JenaExpr}
 import org.apache.jena.vocabulary.RDF
 import org.squerall.SupportedFragment.unsupported
 import org.squerall.{DataSource, JoinTransformation, Naming, SquerallException, SupportedFragment, Transformation}
@@ -35,12 +36,17 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
   }
 
   private def planOf(op: Op, transformations: Seq[JoinTransformation]): Plan = {
+    val aliases = aliasesOf(op)
+
+    // HAVING and ORDER BY use the names that Jena gives to aggregations
+    def variableOf(name: Var): Variable = aliases.getOrElse(name, Variable(name.getName))
+
     def plan(op: Op): Plan = op match {
       case Patterns(triples) => joined(triples.distinct, transformations)
       case filter: OpFilter =>
-        filter.getExprs.getList.asScala.foldLeft(plan(filter.getSubOp))((input, expr) => Filter(input, conditionOf(expr)))
-      case extend: OpExtend => aggregate(extend)
-      case order: OpOrder => Sort(plan(order.getSubOp), order.getConditions.asScala.map(sortKeyOf))
+        filter.getExprs.getList.asScala.foldLeft(plan(filter.getSubOp))((input, expr) => Filter(input, conditionOf(expr, variableOf)))
+      case _: OpExtend | _: OpGroup => aggregate(op)
+      case order: OpOrder => Sort(plan(order.getSubOp), order.getConditions.asScala.map(sortKeyOf(_, variableOf)))
       case project: OpProject => Project(plan(project.getSubOp), project.getVars.asScala.map(variableOf))
       case distinct: OpDistinct => plan(distinct.getSubOp) match {
         // Removing duplicates does not keep the order, so sort after it. SupportedFragment makes sure that the sorted
@@ -55,20 +61,33 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
 
     /** Jena names the result of each aggregation, e.g. ?.0, and then extends the rows with the names of the query */
     def aggregate(op: Op, names: List[(Variable, JenaExpr)] = Nil): Plan = op match {
-      case extend: OpExtend =>
-        val exprs = extend.getVarExprList
-        aggregate(extend.getSubOp, exprs.getVars.asScala.toList.map(name => variableOf(name) -> exprs.getExpr(name)) ++ names)
+      case extend: OpExtend => aggregate(extend.getSubOp, extensionsOf(extend) ++ names)
       case group: OpGroup =>
-        val aggregators = group.getAggregators.asScala.map(aggregator => aggregator.getVar -> aggregator).toMap
-        val functions = names.map { case (name, expr) =>
-          if (!expr.isVariable) unsupported(s"the expression $expr")
-          aggregateColumn(name, aggregators.getOrElse(expr.asVar, unsupported(s"the expression $expr")))
+        val aggregators = group.getAggregators.asScala
+        val named = names.map { case (name, expr) =>
+          aggregateColumn(name, aggregators.find(expr.isVariable && _.getVar == expr.asVar).getOrElse(unsupported(s"the expression $expr")))
         }
-        Aggregate(plan(group.getSubOp), group.getGroupVars.getVars.asScala.map(variableOf), functions)
+        // Not selected, only used by HAVING or ORDER BY
+        val unnamed = aggregators.filterNot(aggregator => aliases.contains(aggregator.getVar))
+          .map(aggregator => aggregateColumn(Variable(aggregator.getVar.getName), aggregator))
+        Aggregate(plan(group.getSubOp), group.getGroupVars.getVars.asScala.map(variableOf), named ++ unnamed)
       case other => unsupported(s"expressions over ${other.getName}")
     }
 
     plan(op)
+  }
+
+  private def extensionsOf(extend: OpExtend): List[(Variable, JenaExpr)] = {
+    val exprs = extend.getVarExprList
+    exprs.getVars.asScala.toList.map(name => Variable(name.getName) -> exprs.getExpr(name))
+  }
+
+  /** What the query calls the variables of Jena. If it gives several names to the same one, any of them does */
+  private def aliasesOf(op: Op): Map[Var, Variable] = op match {
+    case extend: OpExtend =>
+      aliasesOf(extend.getSubOp) ++ extensionsOf(extend).collect { case (name, expr) if expr.isVariable => expr.asVar -> name }
+    case op: Op1 => aliasesOf(op.getSubOp)
+    case _ => Map.empty
   }
 
   private def aggregateColumn(name: Variable, expr: ExprAggregator): AggregateColumn =
@@ -79,22 +98,29 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
       case _ => unsupported(s"the aggregation ${expr.getAggregator}")
     }
 
-  private def sortKeyOf(condition: SortCondition): SortKey =
+  private def sortKeyOf(condition: SortCondition, variableOf: Var => Variable): SortKey =
     if (condition.getExpression.isVariable)
       SortKey(variableOf(condition.getExpression.asVar), ascending = condition.getDirection != Query.ORDER_DESCENDING)
     else unsupported(s"ORDER BY ${condition.getExpression}, only variables")
 
-  private def conditionOf(expr: JenaExpr): Expr = expr match {
-    case regex: E_Regex => Like(operandOf(regex.getArg(1)), regex.getArg(2).getConstant.getString)
-    case comparison: ExprFunction2 =>
-      Comparison(operandOf(comparison.getArg1), Comparison.operator(comparison.getOpName), operandOf(comparison.getArg2))
-    case _ => unsupported(s"FILTER $expr")
-  }
+  private def conditionOf(expr: JenaExpr, variableOf: Var => Variable): Expr = {
+    def condition(expr: JenaExpr): Expr = expr match {
+      case and: E_LogicalAnd => And(condition(and.getArg1), condition(and.getArg2))
+      case or: E_LogicalOr => Or(condition(or.getArg1), condition(or.getArg2))
+      case not: E_LogicalNot => Not(condition(not.getArg))
+      case regex: E_Regex => Like(operand(regex.getArg(1)), regex.getArg(2).getConstant.getString)
+      case comparison: ExprFunction2 =>
+        Comparison(operand(comparison.getArg1), Comparison.operator(comparison.getOpName), operand(comparison.getArg2))
+      case _ => unsupported(s"FILTER $expr")
+    }
 
-  private def operandOf(expr: JenaExpr): Expr =
-    if (expr.isVariable) variableOf(expr.asVar)
-    else if (expr.isConstant) constantOf(expr.getConstant)
-    else unsupported(s"the expression $expr")
+    def operand(expr: JenaExpr): Expr =
+      if (expr.isVariable) variableOf(expr.asVar)
+      else if (expr.isConstant) constantOf(expr.getConstant)
+      else unsupported(s"the expression $expr")
+
+    condition(expr)
+  }
 
   private def constantOf(value: NodeValue): Expr =
     if (value.isNumber) {
@@ -135,20 +161,19 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
     val sources = findSources(subject.toString, pairs.toSet)
     if (sources.isEmpty) throw new SquerallException(s"No relevant source detected for $subject")
 
-    // The same object may have several predicates. Only the first one gives the variable its values
+    // An object that is a constant, or that a previous predicate already has, gets a name that no query can have. It is
+    // compared once read
     val objects = attributes.zipWithIndex.map { case (triple, i) =>
-      val previous = attributes.take(i).count(_.getObject == triple.getObject)
-      val name = variableOf(triple.getObject)
-      // A name that no query can have
-      triple -> (if (previous == 0) name else Variable(s"${name.name}.$previous"))
+      val isNew = triple.getObject.isVariable && !attributes.take(i).exists(_.getObject == triple.getObject)
+      triple -> (if (isNew) variableOf(triple.getObject) else Variable(s"${subject.getName}.$i"))
     }
 
     val scans = sources.map(source => scan(subject, objects, source, triples, transformations))
     val data = if (scans.size == 1) scans.head else Union(scans)
 
     objects.foldLeft(data) { case (input, (triple, variable)) =>
-      val first = variableOf(triple.getObject)
-      if (variable == first) input else Filter(input, Comparison(first, Comparison.Equal, variable))
+      val value = if (triple.getObject.isVariable) variableOf(triple.getObject) else constantOf(NodeValue.makeNode(triple.getObject))
+      if (variable == value) input else Filter(input, Comparison(variable, Comparison.Equal, value))
     }
   }
 
@@ -172,7 +197,7 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
       val predicate = iriOf(triple.getPredicate)
       Column(variable, attributes(predicate),
         transformationsOf(Some(predicate), triples.exists(_.getSubject == triple.getObject),
-          transformations.filter(t => t.onLeft && t.left == subject.getName && t.right == triple.getObject.getName)))
+          transformations.filter(t => t.onLeft && t.left == subject.getName && isVariable(triple.getObject, t.right))))
     }
 
     Scan(source, id +: others)
@@ -181,13 +206,15 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
   /** Ignoring a transformation would change the results, so make sure that it has an effect */
   private def checkTransformation(transformation: JoinTransformation, triples: Seq[Triple]): Unit = {
     import transformation.{left, onLeft, right}
-    val links = triples.count(triple => triple.getSubject.getName == left && triple.getObject.isVariable && triple.getObject.getName == right)
+    val links = triples.count(triple => triple.getSubject.getName == left && isVariable(triple.getObject, right))
 
     if (links == 0 || !triples.exists(_.getSubject.getName == right))
       throw new SquerallException(s"Cannot transform the join of ?$left with ?$right, the query has none")
     if (links > 1 && onLeft)
       throw new SquerallException(s"Cannot transform the join of ?$left with ?$right, as several predicates join them")
   }
+
+  private def isVariable(node: Node, name: String): Boolean = node.isVariable && node.getName == name
 
   private def variableOf(node: Node): Variable = Variable(node.getName)
 

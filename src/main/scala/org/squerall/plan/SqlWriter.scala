@@ -64,15 +64,10 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
 
       case Filter(input, condition) =>
         val select = plain(input)
-        val sql = condition match {
-          case Comparison(left: Variable, Comparison.Equal, right: Variable) =>
-            equality(select.expressionOf(left), isText(input, left), select.expressionOf(right), isText(input, right))
-          case _ => expression(condition, select)
-        }
-        select.copy(where = select.where :+ sql)
+        select.copy(where = select.where :+ expression(condition, select, isText(input, _)))
 
       case join@Join(left, right) =>
-        val conditions = join.on.map(variable => equality(
+        val conditions = join.on.map(variable => compare(Comparison.Equal,
           s"l.${column(variable)}", isText(left, variable), s"r.${column(variable)}", isText(right, variable)))
         Select(
           s"${nested(left)} AS l\nJOIN ${nested(right)} AS r\nON ${conditions.mkString(" AND ")}",
@@ -145,20 +140,28 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
         clause("LIMIT", select.limit.map(_.toString).toSeq, "")).mkString("\n")
     }
 
-    private def expression(expr: Expr, select: Select): String = expr match {
+    private def expression(expr: Expr, select: Select, isText: Variable => Boolean): String = expr match {
       case variable: Variable => select.expressionOf(variable)
       case TextConstant(value) => dialect.text(value)
       case NumberConstant(value) => value.toString
       case BooleanConstant(value) => value.toString
-      case Comparison(left, operator, right) => s"${expression(left, select)} ${operator.symbol} ${expression(right, select)}"
-      case Like(input, pattern) => s"${expression(input, select)} LIKE ${dialect.text(pattern)}"
+      case Comparison(left: Variable, operator, right: Variable) =>
+        compare(operator, select.expressionOf(left), isText(left), select.expressionOf(right), isText(right))
+      case Comparison(left, operator, right) =>
+        s"${expression(left, select, isText)} ${operator.symbol} ${expression(right, select, isText)}"
+      case Like(input, pattern) => s"${expression(input, select, isText)} LIKE ${dialect.text(pattern)}"
+      // SQL and SPARQL agree on missing values: conditions on them are neither true nor false
+      case And(left, right) => s"(${expression(left, select, isText)} AND ${expression(right, select, isText)})"
+      case Or(left, right) => s"(${expression(left, select, isText)} OR ${expression(right, select, isText)})"
+      case Not(input) => s"NOT (${expression(input, select, isText)})"
     }
   }
 
-  private def equality(left: String, isLeftText: Boolean, right: String, isRightText: Boolean): String =
-    if (isLeftText == isRightText) s"$left = $right"
-    else if (isLeftText) s"$left = ${dialect.asText(right)}"
-    else s"${dialect.asText(left)} = $right"
+  private def compare(operator: Comparison.Operator, left: String, isLeftText: Boolean, right: String, isRightText: Boolean): String = {
+    def side(sql: String, isText: Boolean, isOtherText: Boolean) = if (isOtherText && !isText) dialect.asText(sql) else sql
+
+    s"${side(left, isLeftText, isRightText)} ${operator.symbol} ${side(right, isRightText, isLeftText)}"
+  }
 
   /** Each transformation wraps the expression resulting from the previous ones */
   private def transform(column: String, transformations: Seq[Transformation]): String =

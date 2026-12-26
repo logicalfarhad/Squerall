@@ -62,6 +62,15 @@ class SqlWriterTest {
         |FROM product AS t""",
       scan("product", "n" -> "id", "N" -> "label"))
 
+  @Test def combinesConditions(): Unit =
+    assertSql(
+      """SELECT t.`id` AS `p`, t.`label` AS `l`
+        |FROM product AS t
+        |WHERE (t.`label` = 'a' OR NOT ((t.`label` = 'b' AND 1 < t.`id`)))""",
+      Filter(Labels, Or(
+        Comparison(v("l"), Comparison.Equal, TextConstant("a")),
+        Not(And(Comparison(v("l"), Comparison.Equal, TextConstant("b")), Comparison(NumberConstant(1), Comparison.Less, v("p")))))))
+
   @Test def quotesForPresto(): Unit =
     assertSql(
       """SELECT t."id" AS "p", t."label" AS "l"

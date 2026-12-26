@@ -28,8 +28,8 @@ class SupportedFragmentTest {
   private val Join = "?p ex:label ?l . ?p ex:producer ?m . ?m ex:name ?n ."
 
   @Test def rejectsConstants(): Unit = {
-    assertPatternRejected("?p ex:country \"DE\"", "constant object")
-    assertPatternRejected("?p ex:producer ex:Acme", "constant object")
+    assertPatternRejected("?p ex:producer ex:Acme", "as an object")
+    assertPatternRejected("?p ex:country \"DE\"@en", "as a constant")
     assertPatternRejected("ex:Bolt ex:value ?v", "constant subject")
   }
 
@@ -57,13 +57,14 @@ class SupportedFragmentTest {
 
   @Test def rejectsFilters(): Unit = {
     val value = "?p ex:value ?v ."
-    Seq("?v > 4 && ?v < 6", "?v = 1 || ?v = 2", "!(?v = 1)", "4 < ?v", "?v = ?l", "?v + 1 > 4", "bound(?v)", "?v IN (1, 2)",
+    Seq("?v + 1 > 4", "?v > 1 && ?v + 1 > 4", "?v", "true", "bound(?v)", "?v IN (1, 2)",
       "EXISTS { ?p ex:price ?x }", "str(?v) = \"1\"").foreach(filter =>
       assertPatternRejected(s"$value FILTER($filter)", "FILTER"))
-    Seq("ex:Acme", "\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en", "'a\"b'", "'a\\\\'").foreach(constant =>
-      assertPatternRejected(s"$value FILTER(?v = $constant)", "in a FILTER"))
+    Seq("ex:Acme", "\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en").foreach(constant =>
+      assertPatternRejected(s"$value FILTER(?v = $constant)", "as a constant"))
     assertPatternRejected("FILTER(?p = 1)", "FILTER on ?p")
     assertPatternRejected("FILTER(?absent = 1)", "FILTER on ?absent")
+    assertPatternRejected("FILTER(?l = \"a\" || ?p = 1)", "FILTER on ?p")
   }
 
   @Test def rejectsRegularExpressions(): Unit = {
@@ -92,7 +93,8 @@ class SupportedFragmentTest {
     Seq("COUNT(*)", "COUNT(DISTINCT ?l)", "SAMPLE(?l)", "GROUP_CONCAT(?l)", "SUM(?l + 1)")
       .foreach(aggregation => assertRejected(grouped(aggregation), "aggregation"))
     assertRejected(grouped("SUM(?l) / 2"), "expression")
-    assertRejected(grouped("COUNT(?l)", "HAVING (COUNT(?l) > 1)"), "HAVING")
+    assertRejected(grouped("COUNT(?l)", "HAVING (?l > 1)"), "HAVING on ?l")
+    assertRejected(grouped("COUNT(?l)", "HAVING (COUNT(DISTINCT ?l) > 1)"), "aggregation")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l }", "without GROUP BY")
     assertRejected(s"SELECT ?n WHERE { $Join } GROUP BY ?n", "without aggregation")
     assertRejected(s"SELECT ?m (COUNT(?l) AS ?c) WHERE { $Join } GROUP BY ?m", "GROUP BY ?m")

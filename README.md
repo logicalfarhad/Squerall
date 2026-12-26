@@ -77,23 +77,27 @@ Distinguish := DISTINCT? ("*" | (Var | Aggregate)+)
 Aggregate   := (AggOpe(Var) AS Var)
 AggOpe      := SUM | MIN | MAX | AVG | COUNT
 Clauses     := TP* Filter*
-Filter      := FILTER (Var FiltOpe Literal)
-             | FILTER regex(Var, "%string%")
+Filter      := FILTER (Condition)
+Condition   := Operand FiltOpe Operand
+             | regex(Var, "%string%")
+             | Condition && Condition | Condition || Condition | !(Condition)
+Operand     := Var | Literal
 FiltOpe     := = | != | < | <= | > | >=
-TP          := Var IRI Var . | Var rdf:type IRI .
+TP          := Var IRI (Var | Literal) . | Var rdf:type IRI .
 Var         := "?string"
-Modifiers   := (GROUP BY Var+)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
+Modifiers   := (GROUP BY Var+ (HAVING (Condition))?)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
 ```
+
+Literals are numbers, booleans and strings. In `HAVING`, operands can also be aggregates, e.g. `HAVING (COUNT(?offer) > 5)`.
 
 In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`.
 
 The result columns are named after the variables of the query, so `?p` returns `p`. If two variables only differ in case, one of them gets a number, e.g. `N` and `n_2`.
 
 Anything else is rejected with an error saying what is not supported, before any data is read. In particular:
-* `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `HAVING`, `OFFSET`, property paths and sub-queries.
-* Constants as subject or object. Instead of `?p rdfs:label "Bolt"`, write `?p rdfs:label ?l . FILTER (?l = "Bolt")`.
-* Conditions linked by `&&` or `||`. Instead of `&&`, write several filters.
-* Filters between variables (e.g., `FILTER (?a = ?b)`), and on a variable that is only a _subject_.
+* `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `OFFSET`, property paths and sub-queries.
+* IRIs as subject or object.
+* Filters on a variable that is only a _subject_, and those computing values, e.g. `FILTER (?price * 2 > 10)`.
 * Object-to-object joins, and a predicate used twice with the same subject.
 * Grouping by a _subject_ variable.
 * Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
@@ -103,6 +107,7 @@ Anything else is rejected with an error saying what is not supported, before any
 Some results still differ from standard SPARQL:
 * Joins and filters compare the plain values of the sources, not IRIs. A filter on a join variable takes its ID: `FILTER (?product = 9)`.
 * Rows with missing values are returned with nulls.
+* Spark reads CSV files as text, unless the `options` of the source have `"inferSchema": "true"`. As text, 10 is sorted before 5, and 5.5 is not greater than 5.
 
 Also:
 * When using a SPARQL query with only one star, add the object variable to SELECT.
