@@ -16,7 +16,7 @@
         <jackson.version>2.18.13</jackson.version>
         <spark.version>3.5.10</spark.version>
         <!-- Has to match the one of Spark -->
-        <log4j.version>2.20.0</log4j.version>
+        <log4j.version>2.25.4</log4j.version>
         <junit.version>4.13.2</junit.version>
         <maven.compiler.release>11</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
