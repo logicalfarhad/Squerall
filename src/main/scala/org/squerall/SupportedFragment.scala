@@ -19,12 +19,9 @@ object SupportedFragment {
   private val Aggregations = Set("sum", "min", "max", "avg", "count")
   private val RdfTypeNode: Node = RDF.Nodes.`type`
 
-  /** Triples and filters of a query, once checked */
-  case class Pattern(triples: Seq[Triple], filters: Seq[Filter])
-
   def unsupported(what: String): Nothing = throw new SquerallException(s"Query not supported: $what")
 
-  def check(query: Query): Pattern = {
+  def check(query: Query): Unit = {
     checkClauses(query)
 
     val elements = query.getQueryPattern match {
@@ -34,10 +31,8 @@ object SupportedFragment {
     val triples = elements.flatMap(triplesOf).distinct
     checkTriples(triples)
 
-    val filters = elements.collect { case element: ElementFilter => filterOf(element.getExpr) }
-    checkVariables(query, triples, filters)
-
-    Pattern(triples, filters)
+    val filtered = elements.collect { case element: ElementFilter => checkFilter(element.getExpr) }
+    checkVariables(query, triples, filtered)
   }
 
   private def checkClauses(query: Query): Unit = {
@@ -108,12 +103,12 @@ object SupportedFragment {
     }
   }
 
-  private def checkVariables(query: Query, triples: Seq[Triple], filters: Seq[Filter]): Unit = {
+  private def checkVariables(query: Query, triples: Seq[Triple], filtered: Seq[String]): Unit = {
     val objects = triples.map(_.getObject).filter(_.isVariable).map(_.toString).toSet
     val subjects = triples.map(_.getSubject.toString).toSet
     val all = objects ++ subjects
 
-    filters.map(_.variable).foreach(variable =>
+    filtered.foreach(variable =>
       if (!objects(variable)) unsupported(s"FILTER on $variable, which is not the object of any triple"))
 
     if (query.hasGroupBy) query.getGroupBy.getVars.asScala.map(_.toString).foreach(variable =>
@@ -133,14 +128,17 @@ object SupportedFragment {
       if (!all(variable)) unsupported(s"selecting $variable, which is not in any triple"))
   }
 
-  private def filterOf(expression: Expr): Filter = expression match {
+  /** @return the variable being filtered */
+  private def checkFilter(expression: Expr): String = expression match {
     case comparison: ExprFunction2 if Comparisons(comparison.getOpName) &&
       comparison.getArg1.isVariable && comparison.getArg2.isConstant =>
-      Filter(comparison.getArg1.asVar.toString, comparison.getOpName, constantOf(comparison.getArg2.getConstant))
+      checkConstant(comparison.getArg2.getConstant)
+      comparison.getArg1.asVar.toString
     case regex: E_Regex => regex.getArgs.asScala.filter(_ != null) match {
       case Seq(variable, pattern) if variable.isVariable && pattern.isConstant && pattern.getConstant.isString =>
         checkLikePattern(pattern.getConstant.getString)
-        Filter(variable.asVar.toString, "regex", constantOf(pattern.getConstant))
+        checkConstant(pattern.getConstant)
+        variable.asVar.toString
       case _ => unsupported(s"FILTER $expression, regex only takes a variable and a pattern")
     }
     case _ => unsupported(s"FILTER $expression. It has to compare a variable with a constant, in this order. " +
@@ -152,10 +150,7 @@ object SupportedFragment {
     if (!pattern.exists("%_".contains(_)) || pattern.exists("^$*+?[]|\\".contains(_)))
       unsupported(s"""the regular expression "$pattern". Use % for any characters and _ for a single one, e.g. "%text%"""")
 
-  private def constantOf(value: NodeValue): String = {
-    lazy val text = value.asNode.getLiteralLexicalForm
-    if (value.isNumber || value.isBoolean) text
-    else if (value.isString && !text.exists("\"\\".contains(_))) "\"" + text + "\""
-    else unsupported(s"$value in a FILTER, only numbers, booleans and strings without \\ and double quotes")
-  }
+  private def checkConstant(value: NodeValue): Unit =
+    if (!value.isNumber && !value.isBoolean && !(value.isString && !value.getString.exists("\"\\".contains(_))))
+      unsupported(s"$value in a FILTER, only numbers, booleans and strings without \\ and double quotes")
 }

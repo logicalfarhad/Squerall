@@ -10,7 +10,7 @@ object Main {
       // Without an output directory, results are only printed
       val run =
         if (engine == "s") new Run(new SparkExecutor(executorUri, rest.headOption))
-        else new Run(new PlannerEngine(new PrestoExecutor(executorUri)))
+        else new Run(new PrestoExecutor(executorUri))
 
       try run.application(queryFile, mappingsFile, configFile)
       catch {

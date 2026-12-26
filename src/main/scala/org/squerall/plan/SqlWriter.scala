@@ -10,12 +10,26 @@ trait Dialect {
   def name(name: String): String
 
   def text(value: String): String
+
+  /** Turns an expression of any type into text, where the engine does not do it by itself */
+  def asText(sql: String): String
 }
 
 object SparkDialect extends Dialect {
   override def name(name: String): String = "`" + name.replace("`", "``") + "`"
 
   override def text(value: String): String = "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+  override def asText(sql: String): String = sql
+}
+
+object PrestoDialect extends Dialect {
+  override def name(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
+
+  override def text(value: String): String = "'" + value.replace("'", "''") + "'"
+
+  /** Presto does not compare text with other types */
+  override def asText(sql: String): String = s"CAST($sql AS VARCHAR)"
 }
 
 /**
@@ -50,17 +64,29 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
 
       case Filter(input, condition) =>
         val select = plain(input)
-        select.copy(where = select.where :+ expression(condition, select))
+        val sql = condition match {
+          case Comparison(left: Variable, Comparison.Equal, right: Variable) =>
+            equality(select.expressionOf(left), isText(input, left), select.expressionOf(right), isText(input, right))
+          case _ => expression(condition, select)
+        }
+        select.copy(where = select.where :+ sql)
 
       case join@Join(left, right) =>
-        val conditions = join.on.map(variable => s"l.${column(variable)} = r.${column(variable)}")
+        val conditions = join.on.map(variable => equality(
+          s"l.${column(variable)}", isText(left, variable), s"r.${column(variable)}", isText(right, variable)))
         Select(
           s"${nested(left)} AS l\nJOIN ${nested(right)} AS r\nON ${conditions.mkString(" AND ")}",
           join.variables.map(variable =>
             variable -> s"${if (left.variables.contains(variable)) "l" else "r"}.${column(variable)}"))
 
       case Union(inputs) =>
-        over(s"(${inputs.map(input => render(plain(input))).mkString("\nUNION ALL\n")})", inputs.head.variables)
+        val selects = inputs.map(input => {
+          val select = plain(input)
+          select.copy(columns = select.columns.map { case (variable, sql) =>
+            variable -> (if (isText(plan, variable) && !isText(input, variable)) dialect.asText(sql) else sql)
+          })
+        })
+        over(s"(${selects.map(render).mkString("\nUNION ALL\n")})", inputs.head.variables)
 
       case Aggregate(input, by, functions) =>
         val select = plain(input)
@@ -129,17 +155,25 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
     }
   }
 
+  private def equality(left: String, isLeftText: Boolean, right: String, isRightText: Boolean): String =
+    if (isLeftText == isRightText) s"$left = $right"
+    else if (isLeftText) s"$left = ${dialect.asText(right)}"
+    else s"${dialect.asText(left)} = $right"
+
   /** Each transformation wraps the expression resulting from the previous ones */
   private def transform(column: String, transformations: Seq[Transformation]): String =
-    transformations.foldLeft(column)((sql, transformation) => transformation match {
-      case ToInt => s"CAST($sql AS INTEGER)"
-      case Scale(operator, operand) => s"($sql $operator $operand)"
-      case Skip(value) => s"NULLIF($sql, ${dialect.text(value)})" // NULL never joins
-      case Substitute(value, replacement) =>
-        s"CASE WHEN $sql = ${dialect.text(value)} THEN ${dialect.text(replacement)} ELSE $sql END"
-      case Replace(substring, replacement) => s"REPLACE($sql, ${dialect.text(substring)}, ${dialect.text(replacement)})"
-      case Prefix(prefix) => s"CONCAT(${dialect.text(prefix)}, $sql)"
-      case Postfix(postfix) => s"CONCAT($sql, ${dialect.text(postfix)})"
+    transformations.indices.foldLeft(column)((sql, i) => {
+      lazy val text = if (becomesText(transformations.take(i))) sql else dialect.asText(sql)
+      transformations(i) match {
+        case ToInt => s"CAST($sql AS INTEGER)"
+        case Scale(operator, operand) => s"($sql $operator $operand)"
+        case Skip(value) => s"NULLIF($text, ${dialect.text(value)})" // NULL never joins
+        case Substitute(value, replacement) =>
+          s"CASE WHEN $text = ${dialect.text(value)} THEN ${dialect.text(replacement)} ELSE $text END"
+        case Replace(substring, replacement) => s"REPLACE($text, ${dialect.text(substring)}, ${dialect.text(replacement)})"
+        case Prefix(prefix) => s"CONCAT(${dialect.text(prefix)}, $text)"
+        case Postfix(postfix) => s"CONCAT($text, ${dialect.text(postfix)})"
+      }
     })
 }
 
@@ -178,5 +212,26 @@ object SqlWriter {
     }
     // Those of the results first, so that they are the ones keeping their names
     (plan.variables ++ inputs.flatMap(allVariables)).distinct
+  }
+
+  /** Whether transformations turn values of any type into text */
+  private def becomesText(transformations: Seq[Transformation]): Boolean =
+    transformations.foldLeft(false)((isText, transformation) => transformation match {
+      case ToInt => false
+      case _: Scale => isText
+      case _ => true
+    })
+
+  /** Whether the values of a variable became text. The type that they have in the source is unknown */
+  private def isText(plan: Plan, variable: Variable): Boolean = plan match {
+    case Scan(_, columns) => columns.find(_.variable == variable).exists(column => becomesText(column.transformations))
+    case Filter(input, _) => isText(input, variable)
+    case Join(left, right) => isText(if (left.variables.contains(variable)) left else right, variable)
+    case Union(inputs) => inputs.exists(isText(_, variable))
+    case Aggregate(input, by, _) => by.contains(variable) && isText(input, variable)
+    case Project(input, _) => isText(input, variable)
+    case Distinct(input) => isText(input, variable)
+    case Sort(input, _) => isText(input, variable)
+    case Limit(input, _) => isText(input, variable)
   }
 }

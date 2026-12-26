@@ -22,7 +22,7 @@ class PlanBuilderTest {
     val (sparql, transformations) = JoinTransformation.extract(s"PREFIX ex: <$Namespace> $query")
     new PlanBuilder((_, pairs) => sources.filter(source =>
       pairs.map(_._1).filter(_ != "a").subsetOf(source.attributes.map(_._1).toSet)))
-      .build(QueryFactory.create(sparql), transformations)
+      .build(sparql, transformations)
   }
 
   private def v(name: String): Variable = Variable(name)
@@ -137,9 +137,8 @@ class PlanBuilderTest {
     assertEquals(9, queries.length)
     queries.foreach(file => {
       val (sparql, transformations) = JoinTransformation.extract(Files.read(file.getPath))
-      val query = QueryFactory.create(sparql)
-      val plan = new PlanBuilder(mapper.findDataSources).build(query, transformations)
-      assertEquals(file.getName, query.getResultVars.toArray.toSeq, plan.variables.map(_.name))
+      val plan = new PlanBuilder(mapper.findDataSources).build(sparql, transformations)
+      assertEquals(file.getName, QueryFactory.create(sparql).getResultVars.toArray.toSeq, plan.variables.map(_.name))
     })
   }
 }

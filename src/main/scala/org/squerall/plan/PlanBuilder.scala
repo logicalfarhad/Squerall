@@ -1,7 +1,8 @@
 package org.squerall.plan
 
 import org.apache.jena.graph.{Node, Triple}
-import org.apache.jena.query.{Query, SortCondition}
+import org.apache.jena.query.{Query, QueryFactory, SortCondition}
+import org.apache.jena.shared.JenaException
 import org.apache.jena.sparql.algebra.op._
 import org.apache.jena.sparql.algebra.{Algebra, Op}
 import org.apache.jena.sparql.expr.{E_Regex, ExprAggregator, ExprFunction2, NodeValue, Expr => JenaExpr}
@@ -13,14 +14,22 @@ import scala.collection.JavaConverters._
 import scala.util.Try
 
 /**
- * Translates SPARQL queries to plans, starting from the algebra that Jena compiles them to. Only used by Spark so far.
+ * Translates SPARQL queries to plans, starting from the algebra that Jena compiles them to.
  *
  * @param findSources sources having all the (predicate, object) pairs of a star, see Mapper.findDataSources
  */
 class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq[DataSource]) {
 
-  /** @param transformations those declared in the query. Those of the mappings take precedence */
-  def build(query: Query, transformations: Seq[JoinTransformation] = Nil): Plan = {
+  /**
+   * @param sparql          without the TRANSFORM clause, which is not standard
+   * @param transformations those declared in that clause. Those of the mappings take precedence
+   */
+  def build(sparql: String, transformations: Seq[JoinTransformation] = Nil): Plan = {
+    val query =
+      try QueryFactory.create(sparql)
+      catch {
+        case e: JenaException => throw new SquerallException(s"Invalid query: ${e.getMessage.trim}")
+      }
     SupportedFragment.check(query)
     planOf(Algebra.compile(query), transformations)
   }

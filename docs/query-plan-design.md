@@ -1,6 +1,6 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Steps 1 to 3 of the [order of work](#order-of-work) are built. Spark uses the plan, Presto does not yet.*
+*Proposal, 26 December 2026. Steps 1 to 4 of the [order of work](#order-of-work) are built: both engines use the plan.*
 
 > **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
 
@@ -92,7 +92,7 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 
 Three known differences remain in the queries Squerall accepts. Each is fixed in the plan, so both engines get the fix.
 
-The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Step 3 fixed both on Spark, and step 4 will on Presto:
+The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Steps 3 and 4 fixed both:
 
 - A joined variable was returned once per star having it, so `SELECT ?m` could return two columns.
 - Aggregates always came last, whatever their place in `SELECT`.
@@ -155,7 +155,7 @@ Each step is one pull request that can be merged on its own. Work can stop after
 | 1 | **Done.** Tests comparing Squerall with Jena on the same data | No | Differences found are listed as known |
 | 2 | **Done.** The plan, and its translation from SPARQL. Not used yet | No | Unit tests on plans |
 | 3 | **Done.** SQL writer and connectors. Spark switches to them | Only the columns, see [above](#matching-standard-sparql) | Same values as before on all test and evaluation queries |
-| 4 | Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
+| 4 | **Done.** Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
 | 5 | Constants, `&&`, `\|\|`, `!`, filters between variables, `HAVING` | New queries | Comparison with Jena |
 | 6 | Missing values and column types | Yes, corrected | Comparison with Jena |
 | 7 | IRIs from the templates in the mappings | Only where mappings opt in | Comparison with Jena |

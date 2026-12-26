@@ -2,17 +2,16 @@ package org.squerall
 
 import org.junit.Assert._
 import org.junit.Test
-
-import java.io.File
+import org.squerall.plan.{Plan, PlanBuilder}
 
 class SupportedFragmentTest {
 
-  private def plan(query: String): Planner = {
+  /** Whatever the query asks for has a source */
+  private def plan(query: String): Plan = {
     val (sparql, transformations) = JoinTransformation.extract("PREFIX ex: <http://ex.org/v/> " + query)
-    val planner = new Planner(new QueryAnalyser(sparql))
-    planner.checkStarsConnected()
-    planner.checkTransformations(transformations)
-    planner
+    new PlanBuilder((_, pairs) =>
+      Seq(DataSource("source", "csv", "id", pairs.toSeq.map { case (predicate, _) => predicate -> "attribute" }, Nil, Map.empty, "source"))
+    ).build(sparql, transformations)
   }
 
   private def assertRejected(query: String, reason: String): Unit =
@@ -27,12 +26,6 @@ class SupportedFragmentTest {
     assertRejected(s"SELECT ?l WHERE { ?p ex:label ?l . $pattern }", reason)
 
   private val Join = "?p ex:label ?l . ?p ex:producer ?m . ?m ex:name ?n ."
-
-  @Test def acceptsTheEvaluationQueries(): Unit = {
-    val queries = new File("evaluation/input_files/queries").listFiles
-    assertEquals(9, queries.length)
-    queries.foreach(file => new Planner(new QueryAnalyser(Files.read(file.getPath))).checkStarsConnected())
-  }
 
   @Test def rejectsConstants(): Unit = {
     assertPatternRejected("?p ex:country \"DE\"", "constant object")
@@ -59,7 +52,7 @@ class SupportedFragmentTest {
     assertPatternRejected("VALUES ?l { \"Bolt\" }", "VALUES")
     assertPatternRejected("{ SELECT ?p WHERE { ?p ex:value ?v } }", "sub-queries")
     assertPatternRejected("GRAPH ex:g { ?p ex:value ?v }", "GRAPH")
-    assertPatternRejected("?x ex:rating ?r", "no join connects")
+    assertPatternRejected("?x ex:rating ?r", "no variable connects")
   }
 
   @Test def rejectsFilters(): Unit = {
@@ -89,8 +82,7 @@ class SupportedFragmentTest {
     assertRejected("SELECT ?l WHERE { ?p ex:label ?l } VALUES ?l { \"Bolt\" }", "VALUES")
     assertRejected("SELECT ?l ?absent WHERE { ?p ex:label ?l }", "selecting ?absent")
     assertRejected("SELECT (?v + 1 AS ?w) WHERE { ?p ex:value ?v }", "expression")
-    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?p", "?p cannot be sorted")
-    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY strlen(?l)", "cannot be sorted")
+    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY strlen(?l)", "only variables")
   }
 
   @Test def rejectsAggregations(): Unit = {

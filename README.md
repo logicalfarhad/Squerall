@@ -87,7 +87,7 @@ Modifiers   := (GROUP BY Var+)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
 
 In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`.
 
-Spark names the result columns after the variables of the query, so `?p` returns `p`. If two variables only differ in case, one of them gets a number, e.g. `N` and `n_2`. Presto still names them after the predicates: `?offer bsbm:price ?p` becomes `offer_price_bsbm`. The namespace of every predicate therefore has to be declared with a `PREFIX` when using Presto.
+The result columns are named after the variables of the query, so `?p` returns `p`. If two variables only differ in case, one of them gets a number, e.g. `N` and `n_2`.
 
 Anything else is rejected with an error saying what is not supported, before any data is read. In particular:
 * `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `HAVING`, `OFFSET`, property paths and sub-queries.
@@ -95,7 +95,7 @@ Anything else is rejected with an error saying what is not supported, before any
 * Conditions linked by `&&` or `||`. Instead of `&&`, write several filters.
 * Filters between variables (e.g., `FILTER (?a = ?b)`), and on a variable that is only a _subject_.
 * Object-to-object joins, and a predicate used twice with the same subject.
-* Grouping by, or aggregating, a _subject_ variable.
+* Grouping by a _subject_ variable.
 * Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
 * Mappings whose `rr:template` ends with several attributes, e.g. `http://example.com/{country}-{nr}`.
 * `TRANSFORM` on a join that the query does not have.

@@ -1,45 +1,25 @@
 package org.squerall
 
+import org.squerall.plan.{PlanBuilder, PrestoDialect, SqlWriter}
+
 import java.sql.{Connection, DriverManager, SQLException}
 import scala.collection.mutable.ArrayBuffer
 
 /** @param prestoUri JDBC URL, e.g. jdbc:presto://localhost:8080 */
-class PrestoExecutor(prestoUri: String) extends QueryExecutor[DataQueryFrame] with Logging {
+class PrestoExecutor(prestoUri: String) extends Engine with Logging {
 
   private lazy val connection: Connection = failingClearly(DriverManager.getConnection(prestoUri, "presto_user", null))
 
   override def prepare(): Unit = connection
 
-  override def query(star: StarQuery): DataQueryFrame =
-    DataQueryFrame(
-      selects = star.sources.map(query => SubSelect(star.star, Connector.of(query.source).prestoTable(query.source), query.columns)),
-      transformations = star.transformations.map(t => t.column -> t.transformations).toMap,
-      filters = star.filters.map(filter =>
-        s"${filter.column}${if (filter.isRegex) " like " else filter.operator}${quoted(filter.value)}"))
-
-  /** Presto quotes strings with ' instead of " */
-  private def quoted(constant: String): String = constant.replace("'", "''").replace("\"", "'")
-
-  override def join(joins: Seq[Join], dataByStar: Map[String, DataQueryFrame]): DataQueryFrame = {
-    val frames = dataByStar.values.toSeq
-    DataQueryFrame(
-      selects = frames.flatMap(_.selects),
-      transformations = frames.flatMap(_.transformations).toMap,
-      joins = Join.connected(joins),
-      filters = frames.flatMap(_.filters))
+  override def compile(query: String, transformations: Seq[JoinTransformation], mapper: Mapper): () => Results = {
+    val plan = new PlanBuilder(mapper.findDataSources).build(query, transformations)
+    val sql = new SqlWriter(PrestoDialect, source => Connector.of(source).prestoTable(source)).write(plan)
+    () => run(sql)
   }
 
-  override def project(data: DataQueryFrame, columns: Seq[String], distinct: Boolean): DataQueryFrame =
-    data.copy(projection = columns, distinct = distinct)
-
-  override def orderBy(data: DataQueryFrame, columns: Seq[SortColumn]): DataQueryFrame = data.copy(orderBy = columns)
-
-  override def groupBy(data: DataQueryFrame, groupBy: GroupBy): DataQueryFrame = data.copy(groupBy = groupBy.columns)
-
-  override def limit(data: DataQueryFrame, size: Int): DataQueryFrame = data.copy(limit = Some(size))
-
-  override def run(data: DataQueryFrame): Results = {
-    val sql = data.toSql
+  /** Executes a query, only once, until its last result */
+  def run(sql: String): Results = {
     logger.info(s"\nQuery:\n$sql")
 
     try failingClearly {

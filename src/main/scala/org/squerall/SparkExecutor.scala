@@ -18,7 +18,7 @@ class SparkExecutor(sparkUri: String, outputPath: Option[String]) extends Engine
   }
 
   override def compile(query: String, transformations: Seq[JoinTransformation], mapper: Mapper): () => Results = {
-    val plan = new PlanBuilder(mapper.findDataSources).build(QueryAnalyser.parse(query), transformations)
+    val plan = new PlanBuilder(mapper.findDataSources).build(query, transformations)
     () => run(dataOf(plan))
   }
 
