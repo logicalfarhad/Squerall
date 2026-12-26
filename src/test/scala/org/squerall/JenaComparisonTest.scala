@@ -1,0 +1,230 @@
+package org.squerall
+
+import org.apache.jena.datatypes.xsd.XSDDatatype
+import org.apache.jena.query.{QueryExecutionFactory, QueryFactory}
+import org.apache.jena.rdf.model.{Model, ModelFactory, RDFNode}
+import org.apache.jena.vocabulary.RDF
+import org.apache.spark.sql.DataFrame
+import org.junit.Assert._
+import org.junit.rules.TemporaryFolder
+import org.junit.{Rule, Test}
+
+import java.nio.file.{Files => JFiles}
+import scala.annotation.meta.getter
+import scala.collection.JavaConverters._
+import scala.util.Try
+
+/**
+ * Runs the same queries on Squerall, over CSV files, and on Jena, over the RDF that these files stand for. Jena follows
+ * the SPARQL specification, so both have to return the same rows.
+ *
+ * Differences that are known are tests too, so that fixing one, or changing it by accident, does not go unnoticed.
+ */
+class JenaComparisonTest {
+
+  import JenaComparisonTest._
+
+  @(Rule@getter) val folder = new TemporaryFolder
+
+  private def write(name: String, content: String): String =
+    JFiles.write(folder.getRoot.toPath.resolve(name), content.getBytes("UTF-8")).toString
+
+  private def onSquerall(query: String): Seq[Seq[String]] = {
+    def uri(table: Table) = s"file://${folder.getRoot}/${table.name}"
+
+    Tables.foreach(table => write(table.name, table.csv))
+    val mappings = write("mappings.ttl", MappingPrefixes + Tables.map(table => table.mapping(uri(table))).mkString)
+    val config = write("config", Tables.map(table =>
+      s"""{"type": "csv", "options": {"header": "true"}, "source": "${uri(table)}", "entity": "${table.name}"}"""
+    ).mkString("""{"sources": [""", ",", "]}"))
+
+    var rows = Seq.empty[Seq[String]]
+    val executor = new SparkExecutor("local[1]", None) {
+      override def run(data: DataFrame): Results = {
+        val collected = data.collect().toSeq.map(_.toSeq)
+        rows = collected.map(_.map(value => if (value == null) Missing else normalize(value.toString)))
+        new Results(data.columns, collected.size, collected)
+      }
+    }
+    new Run(executor).application(write("query", query), mappings, config)
+    rows
+  }
+
+  private def onJena(query: String): Seq[Seq[String]] = {
+    val execution = QueryExecutionFactory.create(QueryFactory.create(query), Graph)
+    try {
+      val results = execution.execSelect()
+      val variables = results.getResultVars.asScala.toList
+      results.asScala.toList.map(row => variables.map(variable => Option(row.get(variable)).fold(Missing)(show)))
+    } finally execution.close()
+  }
+
+  /** Order only matters if the query sorts */
+  private def comparable(query: String, rows: Seq[Seq[String]]): Seq[Seq[String]] =
+    if (query.contains("ORDER BY")) rows else rows.sortBy(_.mkString("|"))
+
+  private def assertSame(query: String): Unit = {
+    val full = QueryPrefix + query
+    val expected = comparable(query, onJena(full))
+    assertTrue(s"Compares nothing: $query", expected.nonEmpty)
+    assertEquals(query, expected, comparable(query, onSquerall(full)))
+  }
+
+  private def assertKnownDifference(query: String)(squerall: Seq[String]*)(jena: Seq[String]*): Unit = {
+    val full = QueryPrefix + query
+    assertEquals(s"Jena: $query", jena, comparable(query, onJena(full)))
+    assertEquals(s"Squerall: $query", squerall, comparable(query, onSquerall(full)))
+  }
+
+  // Same results
+
+  @Test def selects(): Unit = {
+    assertSame("SELECT ?l ?v WHERE { ?p a ex:Product ; ex:label ?l ; ex:value ?v }")
+    assertSame("SELECT ?p ?l WHERE { ?p ex:label ?l }")
+  }
+
+  @Test def filters(): Unit = {
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v > 5) }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v >= 5) FILTER(?v != 10) }")
+    assertSame("SELECT ?v WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?l = \"Driller's\") }")
+  }
+
+  @Test def joins(): Unit = {
+    assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
+    assertSame("SELECT ?t ?l ?n WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
+  }
+
+  @Test def joinsTheSameStarsTwice(): Unit =
+    assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m ; ex:altProducer ?m . ?m a ex:Producer ; ex:name ?n }")
+
+  @Test def unitesSources(): Unit =
+    assertSame("SELECT ?n WHERE { ?x ex:name ?n }") // Of producers and of people
+
+  @Test def sortsAndLimits(): Unit = {
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY DESC(?l) LIMIT 2")
+    assertSame("SELECT DISTINCT ?c WHERE { ?p ex:country ?c } ORDER BY ?c")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:code ?c } ORDER BY ?c")
+  }
+
+  @Test def aggregates(): Unit = {
+    assertSame("SELECT ?c (COUNT(?l) AS ?n) WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c")
+    assertSame("SELECT ?c (SUM(?v) AS ?s) (AVG(?v) AS ?a) WHERE { ?p ex:country ?c ; ex:value ?v } GROUP BY ?c")
+  }
+
+  // Known differences, see docs/query-plan-design.md
+
+  @Test def returnsRowsWithMissingValues(): Unit =
+    assertKnownDifference("SELECT ?l ?c WHERE { ?p ex:label ?l ; ex:comment ?c }")(
+      Seq("Anvil", Missing), Seq("Bolt", "Shiny"), Seq("Crate", Missing), Seq("Driller's", "Sharp"))(
+      Seq("Bolt", "Shiny"), Seq("Driller's", "Sharp"))
+
+  @Test def sortsNumbersOfCsvFilesAsText(): Unit =
+    assertKnownDifference("SELECT ?v WHERE { ?p ex:value ?v } ORDER BY ?v")(
+      Seq("10"), Seq("20"), Seq("5"), Seq("9"))(
+      Seq("5"), Seq("9"), Seq("10"), Seq("20"))
+
+  @Test def comparesNumbersOfCsvFilesAsTextInMaximums(): Unit =
+    assertKnownDifference("SELECT ?c (MAX(?v) AS ?m) WHERE { ?p ex:country ?c ; ex:value ?v } GROUP BY ?c ORDER BY ?c")(
+      Seq("DE", "5"), Seq("FR", "9"))(
+      Seq("DE", "10"), Seq("FR", "20"))
+
+  @Test def joinsDifferentEntitiesHavingTheSameId(): Unit =
+    // Person 100 is not producer 100
+    assertKnownDifference("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n . FILTER(?l = \"Bolt\") }")(
+      Seq("Bolt", "Acme"), Seq("Bolt", "Ann"))(
+      Seq("Bolt", "Acme"))
+
+  @Test def filtersIrisByTheirId(): Unit =
+    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m . FILTER(?m = 101) }")(
+      Seq("Anvil"))()
+
+  @Test def repeatsJoinedVariables(): Unit =
+    assertKnownDifference("SELECT ?m ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n . FILTER(?l = \"Bolt\") }")(
+      Seq("100", "100", "Acme"))(
+      Seq("100", "Acme"))
+
+  @Test def returnsAggregatesLast(): Unit =
+    assertKnownDifference("SELECT (COUNT(?l) AS ?n) ?c WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c ORDER BY ?c")(
+      Seq("DE", "2"), Seq("FR", "2"))(
+      Seq("2", "DE"), Seq("2", "FR"))
+}
+
+object JenaComparisonTest {
+
+  private val Namespace = "http://ex.org/v/"
+  private val QueryPrefix = s"PREFIX ex: <$Namespace> "
+  private val MappingPrefixes =
+    s"""@prefix ex: <$Namespace> .
+       |@prefix rr: <http://www.w3.org/ns/r2rml#> .
+       |@prefix rml: <http://semweb.mmlab.be/ns/rml#> .
+       |@prefix nosql: <http://purl.org/db/nosql#> .
+       |""".stripMargin
+
+  private val Missing = "(missing)"
+
+  private sealed trait Kind
+  private case object Text extends Kind
+  private case object Number extends Kind
+  private case class Reference(table: String) extends Kind
+
+  private def iri(table: String, id: String): String = s"http://ex.org/$table/$id"
+
+  /** @param rows an ID followed by the value of each column, empty when it is missing */
+  private case class Table(name: String, columns: Seq[(String, Kind)], rows: Seq[Seq[String]]) {
+
+    def csv: String = (("id" +: columns.map(_._1)) +: rows).map(_.mkString(",")).mkString("", "\n", "\n")
+
+    /** References are mapped as plain values, the only way that Squerall supports */
+    def mapping(uri: String): String = {
+      val predicates = columns.map { case (column, _) =>
+        s"""rr:predicateObjectMap [ rr:predicate ex:$column; rr:objectMap [ rml:reference "$column" ] ]"""
+      }
+      s"""<#$name> rml:logicalSource [ rml:source "$uri"; nosql:store nosql:csv ];
+         |  rr:subjectMap [ rr:template "${iri(name, "{id}")}"; rr:class ex:$name ];
+         |  ${predicates.mkString(";\n  ")} .
+         |""".stripMargin
+    }
+
+    /** What the table means in RDF, where references are IRIs and numbers are typed */
+    def addTo(model: Model): Unit =
+      for (id +: values <- rows) {
+        val subject = model.createResource(iri(name, id)).addProperty(RDF.`type`, model.createResource(Namespace + name))
+        for (((column, kind), value) <- columns.zip(values) if value.nonEmpty) {
+          val node: RDFNode = kind match {
+            case Text => model.createLiteral(value)
+            case Number => model.createTypedLiteral(value, XSDDatatype.XSDinteger)
+            case Reference(table) => model.createResource(iri(table, value))
+          }
+          subject.addProperty(model.createProperty(Namespace + column), node)
+        }
+      }
+  }
+
+  private val Tables = Seq(
+    Table("Product",
+      Seq("label" -> Text, "value" -> Number, "code" -> Text, "country" -> Text, "comment" -> Text,
+        "producer" -> Reference("Producer"), "altProducer" -> Reference("Producer")),
+      Seq(
+        Seq("1", "Bolt", "5", "d", "DE", "Shiny", "100", "100"),
+        Seq("2", "Anvil", "10", "c", "DE", "", "101", "100"),
+        Seq("3", "Crate", "20", "b", "FR", "", "100", "101"),
+        Seq("4", "Driller's", "9", "a", "FR", "Sharp", "102", "102"))),
+    Table("Producer", Seq("name" -> Text), Seq(Seq("100", "Acme"), Seq("101", "Bosch"), Seq("102", "Cogs"))),
+    Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"))),
+    Table("Review", Seq("title" -> Text, "product" -> Reference("Product")),
+      Seq(Seq("1", "Good", "1"), Seq("2", "Bad", "1"), Seq("3", "Fine", "4"))))
+
+  private lazy val Graph: Model = {
+    val model = ModelFactory.createDefaultModel()
+    Tables.foreach(_.addTo(model))
+    model
+  }
+
+  /** IRIs are reduced to their ID, which is what Squerall returns */
+  private def show(node: RDFNode): String =
+    if (node.isResource) node.asResource.getURI.split("/").last else normalize(node.asLiteral.getLexicalForm)
+
+  /** The same number may be written in several ways, e.g. 15 and 15.0 */
+  private def normalize(value: String): String =
+    Try(new java.math.BigDecimal(value).stripTrailingZeros.toPlainString).getOrElse(value)
+}

@@ -1,14 +1,14 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Nothing described here is built yet.*
+*Proposal, 26 December 2026. Steps 1 and 2 of the [order of work](#order-of-work) are built. The engines do not use the plan yet.*
 
-> **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so the recommendation is now to adopt it, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md).
+> **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
 
 Squerall should translate each SPARQL query into one typed plan, and generate the SQL for both Spark and Presto from that plan. Today each engine assembles loose pieces of the query in its own way, so features such as `OPTIONAL`, `UNION` and `&&` would have to be built twice.
 
-The work splits into nine pull requests. The first four replace the internals without changing any result. The other five add features and fix three known differences from standard SPARQL.
+The work splits into nine pull requests. The first four replace the internals, changing at most the columns of the results. The other five add features and fix three known differences from standard SPARQL.
 
-Four decisions are open, listed [at the end](#decisions-needed). The first one, whether to build this or adopt Ontop, should be settled before the work starts.
+Three decisions are still open, listed [at the end](#decisions-needed). Step 3 needs the one on the names of result columns.
 
 ## The problem
 
@@ -53,10 +53,10 @@ The plan is a tree of a few operators, whose columns are the variables of the qu
 
 ```scala
 sealed trait Plan
-case class Scan(source: DataSource, columns: Seq[Column])       // one star, from one source
+case class Scan(source: DataSource, columns: Seq[Column])       // one star, from one source, transformed
 case class Filter(input: Plan, condition: Expr)
-case class Join(left: Plan, right: Plan, on: Seq[(Expr, Expr)])
-case class LeftJoin(left: Plan, right: Plan, on: Seq[(Expr, Expr)], condition: Option[Expr])
+case class Join(left: Plan, right: Plan)                        // on the variables that both share
+case class LeftJoin(left: Plan, right: Plan, condition: Option[Expr])
 case class Union(inputs: Seq[Plan])
 case class Aggregate(input: Plan, by: Seq[Variable], functions: Seq[AggregateColumn])
 case class Project(input: Plan, variables: Seq[Variable])
@@ -64,8 +64,10 @@ case class Distinct(input: Plan)
 case class Sort(input: Plan, keys: Seq[SortKey])
 case class Limit(input: Plan, size: Long)
 
-sealed trait Expr   // Variable, Constant, Comparison, And, Or, Not, IsBound, Like, Transformed
+sealed trait Expr   // Variable, constants, Comparison, And, Or, Not, IsBound, Like
 ```
+
+`LeftJoin`, `And`, `Or`, `Not` and `IsBound` come with the steps that need them. The rest is in [Plan.scala](../src/main/scala/org/squerall/plan/Plan.scala).
 
 ### From SPARQL to the plan
 
@@ -83,12 +85,19 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 | `ORDER BY`, `LIMIT` | `order`, `slice` | `Sort`, `Limit` |
 
 - **Several sources for a star** become a `Union` of scans, as today.
-- **`TRANSFORM`** and the functions in the mappings become `Transformed` expressions on the join keys. They no longer need their own code in each engine.
+- **`TRANSFORM`** and the functions in the mappings belong to the columns of a `Scan`. A variable then has the same value on both sides of a join, so joins only need to know which variables they share.
 - **Unknown operators are rejected**, so anything not translated still fails with a clear error. This replaces most of `SupportedFragment`.
 
 ## Matching standard SPARQL
 
 Three known differences remain in the queries Squerall accepts. Each is fixed in the plan, so both engines get the fix.
+
+The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Both follow from the names of the columns:
+
+- A joined variable is returned once per star having it, so `SELECT ?m` may return two columns.
+- Aggregates always come last, whatever their place in `SELECT`.
+
+A column of the plan is a variable, so it can express neither. Step 3 therefore changes the columns of the results, although not their values.
 
 | Difference | Example today | In the plan |
 | --- | --- | --- |
@@ -144,19 +153,19 @@ Each step is one pull request that can be merged on its own. Work can stop after
 
 | # | Pull request | Results change? | Proof |
 | --- | --- | --- | --- |
-| 1 | Tests comparing Squerall with Jena on the same data | No | Differences found are listed as known |
-| 2 | The plan, and its translation from SPARQL. Not used yet | No | Unit tests on plans |
-| 3 | SQL writer and connectors. Spark switches to them | No | Same rows as before on all test and evaluation queries |
-| 4 | Presto switches, and the old planner is deleted | No | Evaluation queries on live Presto |
+| 1 | **Done.** Tests comparing Squerall with Jena on the same data | No | Differences found are listed as known |
+| 2 | **Done.** The plan, and its translation from SPARQL. Not used yet | No | Unit tests on plans |
+| 3 | SQL writer and connectors. Spark switches to them | Only the columns, see [above](#matching-standard-sparql) | Same values as before on all test and evaluation queries |
+| 4 | Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
 | 5 | Constants, `&&`, `\|\|`, `!`, filters between variables, `HAVING` | New queries | Comparison with Jena |
-| 6 | Missing values, column types and names of result columns | Yes, corrected | Comparison with Jena |
+| 6 | Missing values and column types | Yes, corrected | Comparison with Jena |
 | 7 | IRIs from the templates in the mappings | Only where mappings opt in | Comparison with Jena |
 | 8 | `OPTIONAL` | New queries | Comparison with Jena |
 | 9 | `UNION` | New queries | Comparison with Jena |
 
 ### Comparing with Jena
 
-The tests turn small CSV files into RDF by applying the mappings, then run the same query on Jena and on Squerall. Both must return the same rows, ignoring their order unless the query sorts. This checks correctness against an independent implementation instead of expected results written by hand.
+The tests describe small tables once, write them both as CSV files with mappings and as RDF, then run the same query on Jena and on Squerall. Both must return the same rows, ignoring their order unless the query sorts. This checks correctness against an independent implementation instead of expected results written by hand.
 
 CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, and the evaluation queries run by hand on a live Presto from step 4 on.
 
@@ -177,7 +186,7 @@ CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, an
 
 ## Decisions needed
 
-- [ ] **Build this, or adopt Ontop?** Recommended: adopt Ontop, as it [ran the 9 evaluation queries](../evaluation/ontop/README.md) with the same results. Build this only if Squerall's own approach is the research subject, or if Spark is required and Ontop falls short on it.
+- [x] **Build this, or adopt Ontop?** Build this. The recommendation was to adopt Ontop, as it [ran the 9 evaluation queries](../evaluation/ontop/README.md) with the same results, and to build this only if Squerall's own approach is the research subject, or if Spark is required and Ontop falls short on it.
 - [ ] **Which names do result columns get?** Recommended: those of the query, so `?l` returns `l`. Scripts reading `p_label_ex` would need updating.
 - [ ] **What happens when an IRI is joined with a plain value?** Recommended: keep today's comparison with a warning, as rejecting it would break existing mappings.
 - [ ] **Do the evaluation mappings move to one IRI template per class?** Recommended: yes, in step 7, along with the filters of Q7, Q8 and Q10.
