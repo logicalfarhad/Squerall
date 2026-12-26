@@ -13,6 +13,9 @@ trait Dialect {
 
   /** Turns an expression of any type into text, where the engine does not do it by itself */
   def asText(sql: String): String
+
+  /** Condition leaving out the missing values of an attribute, where these are not nulls */
+  def isPresent(attribute: String, source: DataSource): Option[String] = None
 }
 
 object SparkDialect extends Dialect {
@@ -30,6 +33,10 @@ object PrestoDialect extends Dialect {
 
   /** Presto does not compare text with other types */
   override def asText(sql: String): String = s"CAST($sql AS VARCHAR)"
+
+  /** Hive reads the missing values of CSV files as empty text, unlike Spark */
+  override def isPresent(attribute: String, source: DataSource): Option[String] =
+    if (source.sourceType == "csv") Some(s"${asText(attribute)} != ''") else None
 }
 
 /**
@@ -59,8 +66,11 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
 
     private def selectOf(plan: Plan): Select = plan match {
       case Scan(source, columns) =>
-        Select(s"${table(source)} AS t", columns.map(column =>
-          column.variable -> transform(s"t.${dialect.name(column.attribute)}", column.transformations)))
+        def attribute(column: Column): String = s"t.${dialect.name(column.attribute)}"
+
+        val values = columns.map(column => column.variable -> transform(attribute(column), column.transformations))
+        Select(s"${table(source)} AS t", values, where =
+          (values.map { case (_, sql) => s"$sql IS NOT NULL" } ++ columns.flatMap(column => dialect.isPresent(attribute(column), source))).distinct)
 
       case Filter(input, condition) =>
         val select = plain(input)
@@ -169,6 +179,7 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
       lazy val text = if (becomesText(transformations.take(i))) sql else dialect.asText(sql)
       transformations(i) match {
         case ToInt => s"CAST($sql AS INTEGER)"
+        case ToNumber(numberType) => s"TRY_CAST($sql AS ${numberType.sql})"
         case Scale(operator, operand) => s"($sql $operator $operand)"
         case Skip(value) => s"NULLIF($text, ${dialect.text(value)})" // NULL never joins
         case Substitute(value, replacement) =>
@@ -220,7 +231,7 @@ object SqlWriter {
   /** Whether transformations turn values of any type into text */
   private def becomesText(transformations: Seq[Transformation]): Boolean =
     transformations.foldLeft(false)((isText, transformation) => transformation match {
-      case ToInt => false
+      case ToInt | _: ToNumber => false
       case _: Scale => isText
       case _ => true
     })

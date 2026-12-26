@@ -9,6 +9,7 @@ import org.apache.jena.sparql.core.Var
 import org.apache.jena.sparql.expr.{E_LogicalAnd, E_LogicalNot, E_LogicalOr, E_Regex, ExprAggregator, ExprFunction2, NodeValue, Expr => JenaExpr}
 import org.apache.jena.vocabulary.RDF
 import org.squerall.SupportedFragment.unsupported
+import org.squerall.Transformation.ToNumber
 import org.squerall.{DataSource, JoinTransformation, Naming, SquerallException, SupportedFragment, Transformation}
 
 import scala.collection.JavaConverters._
@@ -184,10 +185,18 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
                    transformations: Seq[JoinTransformation]): Scan = {
     val attributes = source.attributes.toMap
 
-    /** Only joins are transformed. Functions of the mappings take precedence over the query */
+    /**
+     * Only joins are transformed. Functions of the mappings take precedence over the query. A type is that of the
+     * results of these functions, but queries transform values that already have it
+     */
     def transformationsOf(predicate: Option[String], isJoined: Boolean, declared: Seq[JoinTransformation]): Seq[Transformation] = {
       val mapped = source.functions.filter(_.predicate == predicate).map(function => Seq(Transformation.parse(function.transformation)))
-      if (isJoined) mapped.lastOption.orElse(declared.headOption.map(_.transformations)).getOrElse(Nil) else Nil
+      val toNumber = predicate.flatMap(source.types.get).map(ToNumber).toSeq
+
+      mapped.lastOption match {
+        case Some(function) => if (isJoined) function ++ toNumber else Nil
+        case None => toNumber ++ (if (isJoined) declared.headOption.map(_.transformations).getOrElse(Nil) else Nil)
+      }
     }
 
     val id = Column(variableOf(subject), source.idAttribute,

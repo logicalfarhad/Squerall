@@ -115,6 +115,27 @@ class JenaComparisonTest {
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:comment ?c . FILTER(?c != \"Shiny\" && ?l != \"Bolt\") }")
   }
 
+  @Test def leavesOutRowsWithMissingValues(): Unit = {
+    assertSame("SELECT ?l ?c WHERE { ?p ex:label ?l ; ex:comment ?c }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:comment ?c }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:rating ?r }")
+    assertSame("SELECT ?r WHERE { ?p ex:rating ?r } ORDER BY ?r LIMIT 1")
+    assertSame("SELECT ?t ?l WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:comment ?c }")
+    assertSame("SELECT ?c (COUNT(?l) AS ?n) WHERE { ?p ex:country ?c ; ex:label ?l ; ex:rating ?r } GROUP BY ?c")
+    assertSame("SELECT DISTINCT ?c WHERE { ?p ex:country ?c ; ex:rating ?r }")
+  }
+
+  @Test def comparesNumbers(): Unit = {
+    assertSame("SELECT ?v WHERE { ?p ex:value ?v } ORDER BY ?v")
+    assertSame("SELECT ?w WHERE { ?p ex:weight ?w } ORDER BY DESC(?w) LIMIT 3")
+    assertSame("SELECT ?c (MAX(?v) AS ?m) (MIN(?w) AS ?n) WHERE { ?p ex:country ?c ; ex:value ?v ; ex:weight ?w } GROUP BY ?c ORDER BY ?c")
+    assertSame("SELECT ?c (SUM(?w) AS ?s) (AVG(?w) AS ?a) WHERE { ?p ex:country ?c ; ex:weight ?w } GROUP BY ?c")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v ; ex:weight ?w . FILTER(?v < ?w) }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:weight ?w . FILTER(?w > 5) }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:weight 5.5 }")
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v < 9.5) }")
+  }
+
   @Test def constantObjects(): Unit = {
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:country \"DE\" }")
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value 10 }")
@@ -173,30 +194,20 @@ class JenaComparisonTest {
 
   // Known differences, see docs/query-plan-design.md
 
-  @Test def returnsRowsWithMissingValues(): Unit =
-    assertKnownDifference("SELECT ?l ?c WHERE { ?p ex:label ?l ; ex:comment ?c }")(
-      Seq("Anvil", Missing), Seq("Bolt", "Shiny"), Seq("Crate", Missing), Seq("Driller's", "Sharp"))(
-      Seq("Bolt", "Shiny"), Seq("Driller's", "Sharp"))
+  @Test def comparesNumbersWithoutTypeAsTheSourceDoes(): Unit = {
+    // CSV files only have text, unless the mappings declare a type
+    assertKnownDifference("SELECT ?u WHERE { ?p ex:untyped ?u } ORDER BY ?u")(
+      Seq("10"), Seq("20"), Seq("5.5"), Seq("9"))(
+      Seq("5.5"), Seq("9"), Seq("10"), Seq("20"))
+    assertKnownDifference("SELECT ?u WHERE { ?p ex:untyped ?u . FILTER(?u > 5) }")(
+      Seq("10"), Seq("20"), Seq("9"))(
+      Seq("10"), Seq("20"), Seq("5.5"), Seq("9"))
+  }
 
-  @Test def sortsNumbersOfCsvFilesAsText(): Unit =
-    assertKnownDifference("SELECT ?v WHERE { ?p ex:value ?v } ORDER BY ?v")(
-      Seq("10"), Seq("20"), Seq("5"), Seq("9"))(
-      Seq("5"), Seq("9"), Seq("10"), Seq("20"))
-
-  @Test def comparesNumbersOfCsvFilesAsTextInMaximums(): Unit =
-    assertKnownDifference("SELECT ?c (MAX(?v) AS ?m) WHERE { ?p ex:country ?c ; ex:value ?v } GROUP BY ?c ORDER BY ?c")(
-      Seq("DE", "5"), Seq("FR", "9"))(
-      Seq("DE", "10"), Seq("FR", "20"))
-
-  @Test def comparesVariablesOfCsvFilesAsText(): Unit =
-    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v ; ex:weight ?w . FILTER(?v < ?w) }")(
-      Seq("Anvil"), Seq("Bolt"))(
-      Seq("Bolt"))
-
-  @Test def roundsDecimalsOfCsvFilesComparedWithIntegers(): Unit =
-    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:weight ?w . FILTER(?w > 5) }")(
-      Seq("Anvil"))(
-      Seq("Anvil"), Seq("Bolt"))
+  @Test def leavesOutValuesThatDoNotFitTheirType(): Unit =
+    assertKnownDifference("SELECT ?l ?s WHERE { ?p ex:label ?l ; ex:size ?s }")(
+      Seq("Anvil", "7"), Seq("Bolt", "3"), Seq("Crate", "1"))(
+      Seq("Anvil", "7"), Seq("Bolt", "3"), Seq("Crate", "1"), Seq("Driller's", "large"))
 
   @Test def joinsDifferentEntitiesHavingTheSameId(): Unit =
     // Person 100 is not producer 100
@@ -225,7 +236,9 @@ object JenaComparisonTest {
 
   private sealed trait Kind
   private case object Text extends Kind
-  private case object Number extends Kind
+  private case class Number(datatype: XSDDatatype) extends Kind
+  /** Number whose type is missing in the mappings */
+  private case object Untyped extends Kind
   private case class Reference(table: String) extends Kind
 
   private def iri(table: String, id: String): String = s"http://ex.org/$table/$id"
@@ -237,8 +250,12 @@ object JenaComparisonTest {
 
     /** References are mapped as plain values, the only way that Squerall supports */
     def mapping(uri: String): String = {
-      val predicates = columns.map { case (column, _) =>
-        s"""rr:predicateObjectMap [ rr:predicate ex:$column; rr:objectMap [ rml:reference "$column" ] ]"""
+      val predicates = columns.map { case (column, kind) =>
+        val datatype = kind match {
+          case Number(datatype) => s"; rr:datatype <${datatype.getURI}>"
+          case _ => ""
+        }
+        s"""rr:predicateObjectMap [ rr:predicate ex:$column; rr:objectMap [ rml:reference "$column"$datatype ] ]"""
       }
       s"""<#$name> rml:logicalSource [ rml:source "$uri"; nosql:store nosql:csv ];
          |  rr:subjectMap [ rr:template "${iri(name, "{id}")}"; rr:class ex:$name ];
@@ -253,7 +270,8 @@ object JenaComparisonTest {
         for (((column, kind), value) <- columns.zip(values) if value.nonEmpty) {
           val node: RDFNode = kind match {
             case Text => model.createLiteral(value)
-            case Number => model.createTypedLiteral(value, if (value.contains(".")) XSDDatatype.XSDdecimal else XSDDatatype.XSDinteger)
+            case Number(datatype) => model.createTypedLiteral(value, datatype)
+            case Untyped => model.createTypedLiteral(value, XSDDatatype.XSDdecimal)
             case Reference(table) => model.createResource(iri(table, value))
           }
           subject.addProperty(model.createProperty(Namespace + column), node)
@@ -263,13 +281,15 @@ object JenaComparisonTest {
 
   private val Tables = Seq(
     Table("Product",
-      Seq("label" -> Text, "value" -> Number, "weight" -> Number, "code" -> Text, "country" -> Text, "comment" -> Text,
+      Seq("label" -> Text, "value" -> Number(XSDDatatype.XSDinteger), "weight" -> Number(XSDDatatype.XSDdecimal),
+        "rating" -> Number(XSDDatatype.XSDdouble), "size" -> Number(XSDDatatype.XSDint), "untyped" -> Untyped,
+        "code" -> Text, "country" -> Text, "comment" -> Text,
         "producer" -> Reference("Producer"), "altProducer" -> Reference("Producer")),
       Seq(
-        Seq("1", "Bolt", "5", "5.5", "d", "DE", "Shiny", "100", "100"),
-        Seq("2", "Anvil", "10", "7", "c", "DE", "", "101", "100"),
-        Seq("3", "Crate", "20", "1", "b", "FR", "", "100", "101"),
-        Seq("4", "Driller's", "9", "2", "a", "FR", "Sharp", "102", "102"))),
+        Seq("1", "Bolt", "5", "5.5", "4.5", "3", "5.5", "d", "DE", "Shiny", "100", "100"),
+        Seq("2", "Anvil", "10", "7.25", "", "7", "10", "c", "DE", "", "101", "100"),
+        Seq("3", "Crate", "20", "1", "10", "1", "20", "b", "FR", "", "100", "101"),
+        Seq("4", "Driller's", "9", "2.1", "", "large", "9", "a", "FR", "Sharp", "102", "102"))),
     Table("Producer", Seq("name" -> Text), Seq(Seq("100", "Acme"), Seq("101", "Bosch"), Seq("102", "Cogs"))),
     Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"))),
     Table("Review", Seq("title" -> Text, "product" -> Reference("Product")),

@@ -52,36 +52,38 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
         throw new SquerallException(s"The mappings use the source '$path', which is missing in $configFile"))
       val mapped = predicates.map(predicate => mappingOf(mapping, path, predicate))
 
-      DataSource(path, sourceType, idAttributeOf(mapping, path), mapped.map(_._1),
-        mapped.flatMap(_._2) ++ subjectFunctions(mapping, path), config.options, config.entity)
+      DataSource(path, sourceType, idAttributeOf(mapping, path), mapped.map(p => p.predicate -> p.attribute),
+        mapped.flatMap(_.function) ++ subjectFunctions(mapping, path), config.options, config.entity,
+        mapped.flatMap(p => p.numberType.map(p.predicate -> _)).toMap)
     }).distinct // Mappings reading the same data would duplicate it
   }
 
-  /** Attribute that a predicate is mapped to, and the function transforming it if there is any */
-  private def mappingOf(mapping: Resource, source: String, predicate: String): ((String, String), Option[MappedFunction]) = {
+  private def mappingOf(mapping: Resource, source: String, predicate: String): MappedPredicate = {
     val solutions = select(
-      s"""SELECT ?om ?r WHERE {
+      s"""SELECT ?om ?r ?datatype WHERE {
          |  ?mp rr:subjectMap ?sm .
          |  ?sm rr:template ?id .
          |  ?mp rr:predicateObjectMap ?pom .
          |  ?pom rr:predicate $predicate .
          |  ?pom rr:objectMap ?om .
          |  OPTIONAL { ?om rml:reference ?r }
+         |  OPTIONAL { ?om rr:datatype ?datatype }
          |}""".stripMargin, Some(mapping))
 
     val solution = solutions.lastOption.getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
     val objectMap = solution.getResource("om")
+    val numberType = Option(solution.get("datatype")).flatMap(datatype => NumberType.of(datatype.toString))
 
     if (objectMap.isURIResource) { // the case of FunctionMap
       val function = functionCall(objectMap.getURI, source)
       val attribute = function.fold("")(_.attribute)
-      (predicate -> attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)))
+      MappedPredicate(predicate, attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)), numberType)
     } else {
       val attribute = Option(solution.get("r")).getOrElse(throw new SquerallException(
         s"Relevant source '$source' detected but $predicate cannot be read due to mappings issues. " +
           "For example, are you using `rr:parentTriplesMap` instead of `rml:reference`?"))
-      (predicate -> attribute.toString, None)
+      MappedPredicate(predicate, attribute.toString, None, numberType)
     }
   }
 
@@ -144,6 +146,12 @@ object Mapper {
   private case class SourceConfig(source: String, options: Map[String, String], entity: String)
 
   private implicit val sourceConfigReads: Reads[SourceConfig] = Json.reads[SourceConfig]
+
+  /** Attribute that a predicate is mapped to, with the function transforming it and its type if there are any */
+  private case class MappedPredicate(predicate: String,
+                                     attribute: String,
+                                     function: Option[MappedFunction],
+                                     numberType: Option[NumberType])
 
   private case class FunctionCall(attribute: String, transformation: String)
 

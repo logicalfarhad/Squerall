@@ -12,7 +12,8 @@ sealed trait Plan {
 }
 
 /**
- * Reads the triples sharing a subject from one source.
+ * Reads the triples sharing a subject from one source. Rows where any of the columns is missing are left out, as they
+ * do not have all of these triples.
  *
  * Transformations belong here and not to the joins, so that a variable has the same value on both sides of a join.
  */

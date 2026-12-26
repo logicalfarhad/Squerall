@@ -1,6 +1,6 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Steps 1 to 5 of the [order of work](#order-of-work) are built: both engines use the plan.*
+*Proposal, 26 December 2026. Steps 1 to 6 of the [order of work](#order-of-work) are built: both engines use the plan.*
 
 > **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
 
@@ -90,7 +90,7 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 
 ## Matching standard SPARQL
 
-Three known differences remain in the queries Squerall accepts. Each is fixed in the plan, so both engines get the fix.
+Squerall started with three known differences in the queries it accepts. Each is fixed in the plan, so both engines get the fix. Step 6 fixed the first two, so only the one about IRIs remains.
 
 The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Steps 3 and 4 fixed both:
 
@@ -99,10 +99,10 @@ The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.sca
 
 A column of the plan is a variable, so it can express neither. The columns of the results change, but not their values.
 
-| Difference | Example today | In the plan |
+| Difference | Example before | In the plan |
 | --- | --- | --- |
 | Missing values are returned as nulls | A product without a value still matches `?p ex:value ?v` | `Scan` drops rows where a required column is null. Only `OPTIONAL` produces nulls |
-| Numbers in CSV files are text for Spark | `ORDER BY ?v` returns 10 before 5, and `FILTER (?v > 5)` leaves 5.5 out | Columns take their type from `rr:datatype` in the mappings, otherwise from the source |
+| Numbers in CSV files are text for Spark | `ORDER BY ?v` returns 10 before 5, and `FILTER (?v > 5)` leaves 5.5 out | Numbers take their type from `rr:datatype` in the mappings, otherwise from the source |
 | Joins compare plain values, not IRIs | Product 10 can join a producer 10 | Columns know whether they hold an IRI or a plain value |
 
 ### IRIs need a gradual change
@@ -132,6 +132,7 @@ Both engines run SQL, so one SQL writer serves both, with a small dialect for ea
 | Quoting names | `` `name` `` | `"name"` |
 | Text type | `STRING` | `VARCHAR` |
 | Reading a source | Temporary view | Table of a catalog |
+| Missing values in CSV files | `NULL` | Empty text, as Hive reads them |
 
 Each type of source becomes one class, which says how each engine reads it:
 
@@ -157,7 +158,7 @@ Each step is one pull request that can be merged on its own. Work can stop after
 | 3 | **Done.** SQL writer and connectors. Spark switches to them | Only the columns, see [above](#matching-standard-sparql) | Same values as before on all test and evaluation queries |
 | 4 | **Done.** Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
 | 5 | **Done.** Constants, `&&`, `\|\|`, `!`, filters between variables, `HAVING` | New queries | Comparison with Jena |
-| 6 | Missing values and column types | Yes, corrected | Comparison with Jena |
+| 6 | **Done.** Missing values and column types | Yes, corrected | Comparison with Jena |
 | 7 | IRIs from the templates in the mappings | Only where mappings opt in | Comparison with Jena |
 | 8 | `OPTIONAL` | New queries | Comparison with Jena |
 | 9 | `UNION` | New queries | Comparison with Jena |

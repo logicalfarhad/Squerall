@@ -44,6 +44,8 @@ An example of such mappings is given below. It maps a collection named _Offer_ (
 
 Note the presence of the triple `nosql:store nosql:mongodb`, it contains an addition to RML mappings from the [NoSQL ontology](http://purl.org/db/nosql#) to allow stating what type of source it is being mapped.
 
+Attributes holding numbers can declare it with `rr:datatype`, e.g. `rr:objectMap [rml:reference "price"; rr:datatype xsd:decimal]`. This is needed for CSV files, whose values are otherwise text: 10 is sorted before 5. Squerall reads `xsd:integer` and the types derived from it as 64-bit integers, `xsd:decimal` with up to 10 decimal places, and `xsd:double` and `xsd:float` as doubles. Other datatypes are ignored, leaving the values with the type that they have in the source.
+
 See [mappings.ttl](evaluation/input_files/mappings.ttl) for a complete mappings file.
 
 ### 2. Data Connection Configurations
@@ -104,10 +106,12 @@ Anything else is rejected with an error saying what is not supported, before any
 * Mappings whose `rr:template` ends with several attributes, e.g. `http://example.com/{country}-{nr}`.
 * `TRANSFORM` on a join that the query does not have.
 
+Only rows having a value for every predicate of the query are returned.
+
 Some results still differ from standard SPARQL:
 * Joins and filters compare the plain values of the sources, not IRIs. A filter on a join variable takes its ID: `FILTER (?product = 9)`.
-* Rows with missing values are returned with nulls.
-* Spark reads CSV files as text, unless the `options` of the source have `"inferSchema": "true"`. As text, 10 is sorted before 5, and 5.5 is not greater than 5.
+* Values that do not fit the `rr:datatype` in the mappings, e.g. `large` as an `xsd:integer`, count as missing.
+* Numbers in CSV files are compared as text if the mappings do not declare their `rr:datatype`.
 
 Also:
 * When using a SPARQL query with only one star, add the object variable to SELECT.
@@ -147,7 +151,7 @@ Next:
 ] .
 ```
 
-This adds 123 to all the values of the attribute `producer`. The first parameter is the attribute, the next ones are the parameters of the function. `rml:logicalSource` has to be the source of the mapping using the function. Available functions are `grel:scale`, `grel:toInt`, `grel:skip`, `grel:substitute`, `grel:replace`, `grel:prefix` and `grel:postfix`, corresponding to the transformations listed below.
+This adds 123 to all the values of the attribute `producer`. The first parameter is the attribute, the next ones are the parameters of the function. `rml:logicalSource` has to be the source of the mapping using the function. Available functions are `grel:scale`, `grel:toInt`, `grel:skip`, `grel:substitute`, `grel:replace`, `grel:prefix` and `grel:postfix`, corresponding to the transformations listed below. The `rr:datatype` of a transformed attribute goes in the function map, and is the type after transforming it.
 
 #### 4.2 Query level (experimental)
 Users add a clause at the very end of the basic graph pattern (BGP), in this way:

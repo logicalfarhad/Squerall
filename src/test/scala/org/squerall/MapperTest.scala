@@ -13,6 +13,16 @@ class MapperTest {
     assertEquals("nr", Mapper.idAttributeIn("http://example.com/{country}/{nr}"))
   }
 
+  @Test def findsTheTypesOfNumbers(): Unit = {
+    def typeOf(name: String): Option[NumberType] = NumberType.of(s"http://www.w3.org/2001/XMLSchema#$name")
+
+    assertEquals(Some(NumberType.Integer), typeOf("integer"))
+    assertEquals(Some(NumberType.Integer), typeOf("int"))
+    assertEquals(Some(NumberType.Decimal), typeOf("decimal"))
+    assertEquals(Some(NumberType.Double), typeOf("float"))
+    assertEquals(None, typeOf("date"))
+  }
+
   @Test def rejectsTemplatesWithoutASingleId(): Unit =
     Seq("http://example.com/nr", "http://example.com/{country}-{nr}").foreach(template =>
       try {

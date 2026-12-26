@@ -3,8 +3,8 @@ package org.squerall.plan
 import org.apache.jena.query.QueryFactory
 import org.junit.Assert._
 import org.junit.Test
-import org.squerall.Transformation.{Scale, ToInt}
-import org.squerall.{DataSource, Files, JoinTransformation, MappedFunction, Mapper, SquerallException}
+import org.squerall.Transformation.{Scale, ToInt, ToNumber}
+import org.squerall.{DataSource, Files, JoinTransformation, MappedFunction, Mapper, NumberType, SquerallException}
 
 import java.io.File
 
@@ -136,6 +136,25 @@ class PlanBuilderTest {
     assertEquals(plan(mapped, Seq(Scale('+', 2)), Nil), build(s"$Joined TRANSFORM(?p?m.l.scl(+1)) }", Seq(mapped, Producer)))
     assertEquals(Project(scan(mapped, "p" -> "id", "m" -> "producer"), Seq(v("m"))),
       build("SELECT ?m WHERE { ?p ex:producer ?m }", Seq(mapped)))
+  }
+
+  @Test def givesNumbersTheirType(): Unit = {
+    val producer = s"<${Namespace}producer>"
+    val typed = Product.copy(types = Map(producer -> NumberType.Integer, s"<${Namespace}value>" -> NumberType.Decimal))
+    val mapped = typed.copy(functions = Seq(MappedFunction(Some(producer), "scl(+2)")))
+
+    def columnsOf(query: String, source: DataSource): Seq[Seq[org.squerall.Transformation]] = build(query, Seq(source, Producer)) match {
+      case Project(Scan(_, columns), _) => columns.map(_.transformations)
+      case Project(Join(Scan(_, columns), _), _) => columns.map(_.transformations)
+      case plan => throw new AssertionError(plan)
+    }
+
+    val toInteger = ToNumber(NumberType.Integer)
+    assertEquals(Seq(Nil, Nil, Seq(ToNumber(NumberType.Decimal))), columnsOf("SELECT ?l ?v WHERE { ?p ex:label ?l ; ex:value ?v }", typed))
+    assertEquals(Seq(Nil, Seq(toInteger, Scale('+', 1))), columnsOf(s"$Joined TRANSFORM(?p?m.l.scl(+1)) }", typed))
+    assertEquals(Seq(Nil, Seq(Scale('+', 2), toInteger)), columnsOf(s"$Joined }", mapped))
+    // Functions only transform joins, and the type is that of their results
+    assertEquals(Seq(Nil, Nil), columnsOf("SELECT ?m WHERE { ?p ex:producer ?m }", mapped))
   }
 
   private def assertRejected(query: String, reason: String): Unit =

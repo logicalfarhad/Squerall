@@ -1,11 +1,14 @@
 package org.squerall
 
-/** Transformation of the values of a join column */
+/** Transformation of the values of a column. Except for ToNumber, only those of joins are transformed */
 sealed trait Transformation
 
 object Transformation {
 
   case object ToInt extends Transformation
+
+  /** Gives values the type that the mappings declare. Those that do not fit it are missing */
+  case class ToNumber(numberType: NumberType) extends Transformation
 
   case class Scale(operator: Char, operand: Int) extends Transformation
 
