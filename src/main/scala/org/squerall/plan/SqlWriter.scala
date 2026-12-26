@@ -1,0 +1,182 @@
+package org.squerall.plan
+
+import org.squerall.Transformation._
+import org.squerall.{DataSource, Transformation}
+
+/** What differs from one SQL engine to another */
+trait Dialect {
+
+  /** Quotes the name of a column */
+  def name(name: String): String
+
+  def text(value: String): String
+}
+
+object SparkDialect extends Dialect {
+  override def name(name: String): String = "`" + name.replace("`", "``") + "`"
+
+  override def text(value: String): String = "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+}
+
+/**
+ * Writes a plan as a single SQL query, whose columns are named after the variables.
+ *
+ * @param table name of the table holding the data of a source
+ */
+class SqlWriter(dialect: Dialect, table: DataSource => String) {
+
+  import SqlWriter._
+
+  def write(plan: Plan): String = new Writing(plan).sql
+
+  private class Writing(plan: Plan) {
+
+    /** SQL ignores the case of names but SPARQL does not, so ?n and ?N need different ones */
+    private val names: Map[Variable, String] =
+      allVariables(plan).foldLeft(Map.empty[Variable, String])((names, variable) => {
+        val used = names.values.map(_.toLowerCase).toSet
+        val candidates = variable.name +: Stream.from(2).map(i => s"${variable.name}_$i")
+        names + (variable -> candidates.find(name => !used(name.toLowerCase)).get)
+      })
+
+    def sql: String = render(selectOf(plan))
+
+    private def column(variable: Variable): String = dialect.name(names(variable))
+
+    private def selectOf(plan: Plan): Select = plan match {
+      case Scan(source, columns) =>
+        Select(s"${table(source)} AS t", columns.map(column =>
+          column.variable -> transform(s"t.${dialect.name(column.attribute)}", column.transformations)))
+
+      case Filter(input, condition) =>
+        val select = plain(input)
+        select.copy(where = select.where :+ expression(condition, select))
+
+      case join@Join(left, right) =>
+        val conditions = join.on.map(variable => s"l.${column(variable)} = r.${column(variable)}")
+        Select(
+          s"${nested(left)} AS l\nJOIN ${nested(right)} AS r\nON ${conditions.mkString(" AND ")}",
+          join.variables.map(variable =>
+            variable -> s"${if (left.variables.contains(variable)) "l" else "r"}.${column(variable)}"))
+
+      case Union(inputs) =>
+        over(s"(${inputs.map(input => render(plain(input))).mkString("\nUNION ALL\n")})", inputs.head.variables)
+
+      case Aggregate(input, by, functions) =>
+        val select = plain(input)
+        select.copy(
+          columns = by.map(variable => variable -> select.expressionOf(variable)) ++ functions.map(function =>
+            function.variable -> s"${function.function}(${select.expressionOf(function.of)})"),
+          groupBy = by.map(select.expressionOf))
+
+      case Project(input, variables) =>
+        val select = selectOf(input)
+        val mergeable = if (select.distinct) subquery(input) else select
+        mergeable.copy(columns = variables.map(variable => variable -> mergeable.expressionOf(variable)))
+
+      case Distinct(input) =>
+        val select = selectOf(input)
+        (if (select.orderBy.nonEmpty || select.limit.nonEmpty) subquery(input) else select).copy(distinct = true)
+
+      case Sort(input, keys) =>
+        val select = selectOf(input)
+        val sortable = if (select.orderBy.nonEmpty || select.limit.nonEmpty) subquery(input) else select
+        sortable.copy(orderBy = keys.map(key => key -> sortable.expressionOf(key.variable)))
+
+      case Limit(input, size) =>
+        val select = selectOf(input)
+        (if (select.limit.nonEmpty) subquery(input) else select).copy(limit = Some(size))
+    }
+
+    /** Has nothing that is computed after WHERE, so conditions and groups can be added to it */
+    private def plain(plan: Plan): Select = {
+      val select = selectOf(plan)
+      if (select.isPlain) select else subquery(plan)
+    }
+
+    private def nested(plan: Plan): String = s"(${render(selectOf(plan))})"
+
+    private def subquery(plan: Plan): Select = over(nested(plan), plan.variables)
+
+    private def over(from: String, variables: Seq[Variable]): Select =
+      Select(s"$from AS t", variables.map(variable => variable -> s"t.${column(variable)}"))
+
+    private def render(select: Select): String = {
+      val columns = select.columns.map { case (variable, sql) => s"$sql AS ${column(variable)}" }
+      val sortedBy = select.orderBy.map { case (key, sql) =>
+        // After removing duplicates, only the selected columns are left
+        val sorted = if (select.columns.exists(_._1 == key.variable)) column(key.variable) else sql
+        s"$sorted ${if (key.ascending) "ASC" else "DESC"}"
+      }
+
+      def clause(keyword: String, items: Seq[String], separator: String): Seq[String] =
+        if (items.isEmpty) Nil else Seq(items.mkString(s"$keyword ", separator, ""))
+
+      (Seq(s"SELECT ${if (select.distinct) "DISTINCT " else ""}${columns.mkString(", ")}", s"FROM ${select.from}") ++
+        clause("WHERE", select.where, " AND ") ++
+        clause("GROUP BY", select.groupBy, ", ") ++
+        clause("ORDER BY", sortedBy, ", ") ++
+        clause("LIMIT", select.limit.map(_.toString).toSeq, "")).mkString("\n")
+    }
+
+    private def expression(expr: Expr, select: Select): String = expr match {
+      case variable: Variable => select.expressionOf(variable)
+      case TextConstant(value) => dialect.text(value)
+      case NumberConstant(value) => value.toString
+      case BooleanConstant(value) => value.toString
+      case Comparison(left, operator, right) => s"${expression(left, select)} ${operator.symbol} ${expression(right, select)}"
+      case Like(input, pattern) => s"${expression(input, select)} LIKE ${dialect.text(pattern)}"
+    }
+  }
+
+  /** Each transformation wraps the expression resulting from the previous ones */
+  private def transform(column: String, transformations: Seq[Transformation]): String =
+    transformations.foldLeft(column)((sql, transformation) => transformation match {
+      case ToInt => s"CAST($sql AS INTEGER)"
+      case Scale(operator, operand) => s"($sql $operator $operand)"
+      case Skip(value) => s"NULLIF($sql, ${dialect.text(value)})" // NULL never joins
+      case Substitute(value, replacement) =>
+        s"CASE WHEN $sql = ${dialect.text(value)} THEN ${dialect.text(replacement)} ELSE $sql END"
+      case Replace(substring, replacement) => s"REPLACE($sql, ${dialect.text(substring)}, ${dialect.text(replacement)})"
+      case Prefix(prefix) => s"CONCAT(${dialect.text(prefix)}, $sql)"
+      case Postfix(postfix) => s"CONCAT($sql, ${dialect.text(postfix)})"
+    })
+}
+
+object SqlWriter {
+
+  /**
+   * A SELECT being written. Operators are added to the same one as long as SQL computes them in that order. In
+   * particular, sorting has to stay in the outermost one, as the order of a subquery is not kept.
+   *
+   * @param columns variables and the SQL computing them from the tables in FROM, as the other clauses do
+   */
+  private case class Select(from: String,
+                            columns: Seq[(Variable, String)],
+                            distinct: Boolean = false,
+                            where: Seq[String] = Nil,
+                            groupBy: Seq[String] = Nil,
+                            orderBy: Seq[(SortKey, String)] = Nil,
+                            limit: Option[Long] = None) {
+
+    def expressionOf(variable: Variable): String = columns.collectFirst { case (`variable`, sql) => sql }.get
+
+    def isPlain: Boolean = !distinct && groupBy.isEmpty && orderBy.isEmpty && limit.isEmpty
+  }
+
+  private def allVariables(plan: Plan): Seq[Variable] = {
+    val inputs = plan match {
+      case _: Scan => Nil
+      case Filter(input, _) => Seq(input)
+      case Join(left, right) => Seq(left, right)
+      case Union(inputs) => inputs
+      case Aggregate(input, _, _) => Seq(input)
+      case Project(input, _) => Seq(input)
+      case Distinct(input) => Seq(input)
+      case Sort(input, _) => Seq(input)
+      case Limit(input, _) => Seq(input)
+    }
+    // Those of the results first, so that they are the ones keeping their names
+    (plan.variables ++ inputs.flatMap(allVariables)).distinct
+  }
+}

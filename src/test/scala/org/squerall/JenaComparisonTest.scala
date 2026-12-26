@@ -94,6 +94,17 @@ class JenaComparisonTest {
     assertSame("SELECT ?t ?l ?n WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
   }
 
+  @Test def returnsJoinedVariablesOnce(): Unit = {
+    assertSame("SELECT ?m ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
+    assertSame("SELECT * WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
+  }
+
+  @Test def joinsSeveralStarsWithTheSame(): Unit =
+    assertSame("SELECT ?l ?t ?n WHERE { ?r ex:product ?p ; ex:title ?t . ?m a ex:Producer ; ex:name ?n . ?p ex:producer ?m ; ex:label ?l . ?s ex:product ?p ; ex:title ?u }")
+
+  @Test def distinguishesVariablesByCase(): Unit =
+    assertSame("SELECT ?n ?N WHERE { ?p ex:label ?n ; ex:country ?N . FILTER(?N = \"DE\") }")
+
   @Test def joinsTheSameStarsTwice(): Unit =
     assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m ; ex:altProducer ?m . ?m a ex:Producer ; ex:name ?n }")
 
@@ -108,6 +119,9 @@ class JenaComparisonTest {
 
   @Test def aggregates(): Unit = {
     assertSame("SELECT ?c (COUNT(?l) AS ?n) WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c")
+    assertSame("SELECT (COUNT(?l) AS ?n) ?c WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c ORDER BY ?c")
+    assertSame("SELECT ?c (COUNT(?l) AS ?n) WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c ORDER BY DESC(?n) ?c")
+    assertSame("SELECT DISTINCT (COUNT(?l) AS ?n) WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c")
     assertSame("SELECT ?c (SUM(?v) AS ?s) (AVG(?v) AS ?a) WHERE { ?p ex:country ?c ; ex:value ?v } GROUP BY ?c")
   }
 
@@ -138,15 +152,6 @@ class JenaComparisonTest {
     assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m . FILTER(?m = 101) }")(
       Seq("Anvil"))()
 
-  @Test def repeatsJoinedVariables(): Unit =
-    assertKnownDifference("SELECT ?m ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n . FILTER(?l = \"Bolt\") }")(
-      Seq("100", "100", "Acme"))(
-      Seq("100", "Acme"))
-
-  @Test def returnsAggregatesLast(): Unit =
-    assertKnownDifference("SELECT (COUNT(?l) AS ?n) ?c WHERE { ?p ex:country ?c ; ex:label ?l } GROUP BY ?c ORDER BY ?c")(
-      Seq("DE", "2"), Seq("FR", "2"))(
-      Seq("2", "DE"), Seq("2", "FR"))
 }
 
 object JenaComparisonTest {

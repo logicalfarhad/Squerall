@@ -12,28 +12,13 @@ class PrestoExecutor(prestoUri: String) extends QueryExecutor[DataQueryFrame] wi
 
   override def query(star: StarQuery): DataQueryFrame =
     DataQueryFrame(
-      selects = star.sources.map(query => SubSelect(star.star, tableOf(query.source), query.columns)),
+      selects = star.sources.map(query => SubSelect(star.star, Connector.of(query.source).prestoTable(query.source), query.columns)),
       transformations = star.transformations.map(t => t.column -> t.transformations).toMap,
       filters = star.filters.map(filter =>
         s"${filter.column}${if (filter.isRegex) " like " else filter.operator}${quoted(filter.value)}"))
 
   /** Presto quotes strings with ' instead of " */
   private def quoted(constant: String): String = constant.replace("'", "''").replace("\"", "'")
-
-  private def tableOf(source: DataSource): String = {
-    import source.options
-
-    source.sourceType match {
-      case "csv" | "parquet" => s"hive.default.${source.entity}"
-      case "cassandra" => s"cassandra.${options("keyspace")}.${options("table")}"
-      case "mongodb" => s"mongodb.${options("database")}.${options("collection")}"
-      case "jdbc" => // TODO: currently JDBC is only MySQL, improve this
-        // Get only the database from the URL, e.g. jdbc:mysql://localhost:3306/db?useUnicode=true
-        val database = options("url").split("/")(3).split("\\?")(0)
-        s"mysql.$database.${options("dbtable")}"
-      case other => throw new SquerallException(s"Presto cannot read '${source.path}', of type '$other'")
-    }
-  }
 
   override def join(joins: Seq[Join], dataByStar: Map[String, DataQueryFrame]): DataQueryFrame = {
     val frames = dataByStar.values.toSeq

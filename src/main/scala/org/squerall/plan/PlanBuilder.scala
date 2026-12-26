@@ -13,7 +13,7 @@ import scala.collection.JavaConverters._
 import scala.util.Try
 
 /**
- * Translates SPARQL queries to plans, starting from the algebra that Jena compiles them to. Not used by any engine yet.
+ * Translates SPARQL queries to plans, starting from the algebra that Jena compiles them to. Only used by Spark so far.
  *
  * @param findSources sources having all the (predicate, object) pairs of a star, see Mapper.findDataSources
  */

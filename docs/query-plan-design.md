@@ -1,6 +1,6 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Steps 1 and 2 of the [order of work](#order-of-work) are built. The engines do not use the plan yet.*
+*Proposal, 26 December 2026. Steps 1 to 3 of the [order of work](#order-of-work) are built. Spark uses the plan, Presto does not yet.*
 
 > **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
 
@@ -8,7 +8,7 @@ Squerall should translate each SPARQL query into one typed plan, and generate th
 
 The work splits into nine pull requests. The first four replace the internals, changing at most the columns of the results. The other five add features and fix three known differences from standard SPARQL.
 
-Three decisions are still open, listed [at the end](#decisions-needed). Step 3 needs the one on the names of result columns.
+Two decisions are still open, listed [at the end](#decisions-needed).
 
 ## The problem
 
@@ -92,12 +92,12 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 
 Three known differences remain in the queries Squerall accepts. Each is fixed in the plan, so both engines get the fix.
 
-The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Both follow from the names of the columns:
+The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Step 3 fixed both on Spark, and step 4 will on Presto:
 
-- A joined variable is returned once per star having it, so `SELECT ?m` may return two columns.
-- Aggregates always come last, whatever their place in `SELECT`.
+- A joined variable was returned once per star having it, so `SELECT ?m` could return two columns.
+- Aggregates always came last, whatever their place in `SELECT`.
 
-A column of the plan is a variable, so it can express neither. Step 3 therefore changes the columns of the results, although not their values.
+A column of the plan is a variable, so it can express neither. The columns of the results change, but not their values.
 
 | Difference | Example today | In the plan |
 | --- | --- | --- |
@@ -137,13 +137,12 @@ Each type of source becomes one class, which says how each engine reads it:
 
 ```scala
 trait Connector {
-  def sourceType: String                                       // e.g. "mongodb"
   def read(source: DataSource, spark: SparkSession): DataFrame // for Spark
   def prestoTable(source: DataSource): String                  // e.g. mongodb.bsbm.offers
 }
 ```
 
-The values now fixed in the code move to the config file, keeping today's values as defaults: `hdfs://localhost:9000`, the Presto catalog names, and MySQL as the only JDBC database.
+Not done yet: the values now fixed in the code move to the config file, keeping today's values as defaults: `hdfs://localhost:9000`, the Presto catalog names, and MySQL as the only JDBC database.
 
 Running and timing stay as they are: an untimed `prepare`, then one execution read to the last row.
 
@@ -155,7 +154,7 @@ Each step is one pull request that can be merged on its own. Work can stop after
 | --- | --- | --- | --- |
 | 1 | **Done.** Tests comparing Squerall with Jena on the same data | No | Differences found are listed as known |
 | 2 | **Done.** The plan, and its translation from SPARQL. Not used yet | No | Unit tests on plans |
-| 3 | SQL writer and connectors. Spark switches to them | Only the columns, see [above](#matching-standard-sparql) | Same values as before on all test and evaluation queries |
+| 3 | **Done.** SQL writer and connectors. Spark switches to them | Only the columns, see [above](#matching-standard-sparql) | Same values as before on all test and evaluation queries |
 | 4 | Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
 | 5 | Constants, `&&`, `\|\|`, `!`, filters between variables, `HAVING` | New queries | Comparison with Jena |
 | 6 | Missing values and column types | Yes, corrected | Comparison with Jena |
@@ -187,6 +186,6 @@ CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, an
 ## Decisions needed
 
 - [x] **Build this, or adopt Ontop?** Build this. The recommendation was to adopt Ontop, as it [ran the 9 evaluation queries](../evaluation/ontop/README.md) with the same results, and to build this only if Squerall's own approach is the research subject, or if Spark is required and Ontop falls short on it.
-- [ ] **Which names do result columns get?** Recommended: those of the query, so `?l` returns `l`. Scripts reading `p_label_ex` would need updating.
+- [x] **Which names do result columns get?** Those of the query, so `?l` returns `l`. Scripts reading `p_label_ex` need updating.
 - [ ] **What happens when an IRI is joined with a plain value?** Recommended: keep today's comparison with a warning, as rejecting it would break existing mappings.
 - [ ] **Do the evaluation mappings move to one IRI template per class?** Recommended: yes, in step 7, along with the filters of Q7, Q8 and Q10.

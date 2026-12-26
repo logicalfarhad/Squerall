@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.rules.TemporaryFolder
 import org.junit.{Rule, Test}
 
+import java.nio.file.{Files => JFiles}
 import java.util.concurrent.atomic.AtomicInteger
 import scala.annotation.meta.getter
 
@@ -32,6 +33,30 @@ class SparkExecutorTest {
   @Test def executesOncePrinting(): Unit = assertExecutedOnce(None)
 
   @Test def executesOnceWriting(): Unit = assertExecutedOnce(Some(folder.getRoot.toPath.resolve("output").toString))
+
+  @Test def namesColumnsAfterVariables(): Unit = {
+    val file = folder.newFile("product.csv")
+    JFiles.write(file.toPath, "id,label\n1,Bolt\n".getBytes("UTF-8"))
+    val source = DataSource(s"file://$file", "csv", "id", Seq("<http://ex.org/v/label>" -> "label"), Nil, Map("header" -> "true"), "product")
+    val mapper = new Mapper("absent", "absent") {
+      override def findDataSources(star: String, predicatesObjects: collection.Set[(String, String)]): Seq[DataSource] = Seq(source)
+    }
+
+    val executor = new SparkExecutor("local[2]", None)
+    val results = executor.compile("SELECT ?l (COUNT(?p) AS ?n) WHERE { ?p <http://ex.org/v/label> ?l } GROUP BY ?l", Nil, mapper)()
+    assertEquals(Seq("l", "n"), results.columns)
+    assertEquals(Seq(Seq("Bolt", 1L)), results.first)
+
+    try {
+      executor.compile("SELECT ?p WHERE { ?p <http://ex.org/v/label> ?l }", Nil, new Mapper("absent", "absent") {
+        override def findDataSources(star: String, predicatesObjects: collection.Set[(String, String)]): Seq[DataSource] =
+          Seq(source.copy(idAttribute = "missing"))
+      })()
+      fail("Should have failed")
+    } catch {
+      case e: SquerallException => assertTrue(e.getMessage, e.getMessage.contains("mismatch"))
+    }
+  }
 
   @Test def refusesToOverwriteOtherFilesBeforeExecuting(): Unit = {
     folder.newFile("precious.txt")

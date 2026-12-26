@@ -15,11 +15,7 @@ class QueryAnalyser(queryText: String) extends Logging {
 
   private val NoPrefixes = PrefixMapping.Factory.create()
 
-  private val query: Query =
-    try QueryFactory.create(queryText)
-    catch {
-      case e: JenaException => throw new SquerallException(s"Invalid query: ${e.getMessage.trim}")
-    }
+  private val query: Query = QueryAnalyser.parse(queryText)
 
   private val pattern: SupportedFragment.Pattern = SupportedFragment.check(query)
 
@@ -83,4 +79,13 @@ class QueryAnalyser(queryText: String) extends Logging {
   private def show(node: Node): String = FmtUtils.stringForNode(node, NoPrefixes)
 
   private def showPredicate(node: Node): String = if (node == RDF.Nodes.`type`) RdfType else show(node)
+}
+
+object QueryAnalyser {
+
+  def parse(queryText: String): Query =
+    try QueryFactory.create(queryText)
+    catch {
+      case e: JenaException => throw new SquerallException(s"Invalid query: ${e.getMessage.trim}")
+    }
 }

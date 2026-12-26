@@ -85,7 +85,9 @@ Var         := "?string"
 Modifiers   := (GROUP BY Var+)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
 ```
 
-In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`. The namespace of every predicate has to be declared with a `PREFIX`, as it names the result columns: `?offer bsbm:price ?p` becomes `offer_price_bsbm`.
+In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`.
+
+Spark names the result columns after the variables of the query, so `?p` returns `p`. If two variables only differ in case, one of them gets a number, e.g. `N` and `n_2`. Presto still names them after the predicates: `?offer bsbm:price ?p` becomes `offer_price_bsbm`. The namespace of every predicate therefore has to be declared with a `PREFIX` when using Presto.
 
 Anything else is rejected with an error saying what is not supported, before any data is read. In particular:
 * `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `HAVING`, `OFFSET`, property paths and sub-queries.
