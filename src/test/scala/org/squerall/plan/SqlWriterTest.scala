@@ -114,6 +114,23 @@ class SqlWriterTest {
       transformed("product", Scale('+', 1), Replace("1", "2"), Prefix("a")))
   }
 
+  @Test def comparesIris(): Unit = {
+    def filtered(prefix: String) = Project(Filter(Labels, Comparison(AsText(v("p"), prefix), Comparison.Equal, TextConstant("1"))), Seq(v("l")))
+
+    assertSql(
+      """SELECT t."label" AS "l"
+        |FROM product AS t
+        |WHERE t."id" IS NOT NULL AND t."label" IS NOT NULL AND CAST(t."id" AS VARCHAR) = '1'""", filtered(""), PrestoDialect)
+    assertSql(
+      """SELECT t."label" AS "l"
+        |FROM product AS t
+        |WHERE t."id" IS NOT NULL AND t."label" IS NOT NULL AND CONCAT('a/', CAST(t."id" AS VARCHAR), '') = '1'""", filtered("a/"), PrestoDialect)
+    assertSql(
+      """SELECT t.`label` AS `l`
+        |FROM product AS t
+        |WHERE t.`id` IS NOT NULL AND t.`label` IS NOT NULL AND t.`id` = '1'""", filtered(""))
+  }
+
   @Test def givesNumbersTheirType(): Unit = {
     assertSql(
       """SELECT TRY_CAST(t.`id` AS DECIMAL(38, 10)) AS `p`

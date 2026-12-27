@@ -3,8 +3,8 @@ package org.squerall.plan
 import org.apache.jena.query.QueryFactory
 import org.junit.Assert._
 import org.junit.Test
-import org.squerall.Transformation.{Scale, ToInt, ToNumber}
-import org.squerall.{DataSource, Files, JoinTransformation, MappedFunction, Mapper, NumberType, SquerallException}
+import org.squerall.Transformation.{Prefix, Scale, ToInt, ToNumber}
+import org.squerall.{DataSource, Files, IriTemplate, JoinTransformation, MappedFunction, Mapper, NumberType, SquerallException}
 
 import java.io.File
 
@@ -157,9 +157,42 @@ class PlanBuilderTest {
     assertEquals(Seq(Nil, Nil), columnsOf("SELECT ?m WHERE { ?p ex:producer ?m }", mapped))
   }
 
-  private def assertRejected(query: String, reason: String): Unit =
+  /** Whose IRIs are those of the given table, as the ones of its producers if there are any */
+  private def withIris(source: DataSource, table: String): DataSource = source.copy(
+    idTemplate = Some(IriTemplate(s"http://ex.org/$table/", "")),
+    templates = source.attributes.collect { case (iri, "producer") => iri -> IriTemplate("http://ex.org/Producer/", "") }.toMap)
+
+  @Test def comparesOnlyTheIdsOfIris(): Unit = {
+    val sources = Seq(withIris(Product, "Product"), withIris(Producer, "Producer"), withIris(source("person", Seq("name")), "Person"))
+    val producer = IriId(IriTemplate("http://ex.org/Producer/", ""))
+    val product = IriId(IriTemplate("http://ex.org/Product/", ""))
+    val products = Scan(sources.head, Seq(Column(v("p"), "id", Nil, product), Column(v("m"), "producer", Nil, producer)))
+
+    // People are not read
+    assertEquals(
+      Project(Join(products, Scan(sources(1), Seq(Column(v("m"), "id", Nil, producer), Column(v("n"), "name")))), Seq(v("n"))),
+      build(s"$Joined }", sources))
+    assertEquals(
+      Project(Filter(products, Comparison(AsText(v("m")), Comparison.Equal, TextConstant("101"))), Seq(v("p"))),
+      build("SELECT ?p WHERE { ?p ex:producer ?m . FILTER(?m = <http://ex.org/Producer/101>) }", sources))
+    assertEquals(
+      Project(Filter(products, BooleanConstant(true)), Seq(v("p"))),
+      build("SELECT ?p WHERE { ?p ex:producer ?m . FILTER(?p != ?m) }", sources))
+  }
+
+  @Test def readsWholeIrisWhenIdsAreAmbiguous(): Unit = {
+    val sources = Seq(withIris(Producer, "Producer"), withIris(source("person", Seq("name")), "Person"))
+    assertEquals(
+      Project(Union(sources.map(source => Scan(source, Seq(
+        Column(v("m"), "id", Seq(Prefix(source.idTemplate.get.prefix)), WholeIri), Column(v("n"), "name"))))), Seq(v("m"))),
+      build("SELECT ?m WHERE { ?m ex:name ?n }", sources))
+  }
+
+  private def assertRejected(query: String, reason: String): Unit = assertRejectedBy(Seq(Product, Producer), query, reason)
+
+  private def assertRejectedBy(sources: Seq[DataSource], query: String, reason: String): Unit =
     try {
-      build(query)
+      build(query, sources)
       fail(s"Should have been rejected: $query")
     } catch {
       case e: SquerallException => assertTrue(s"Expected '$reason' in: ${e.getMessage}", e.getMessage.contains(reason))
@@ -171,6 +204,9 @@ class PlanBuilderTest {
     assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY strlen(?l)", "ORDER BY")
     assertRejected("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v < \"INF\"^^<http://www.w3.org/2001/XMLSchema#double>) }", "INF")
     assertRejected("SELECT ?l WHERE { ?p ex:label ?l ; ex:unknown ?u }", "No relevant source")
+    val severalAttributes = Producer.copy(idTemplate = Some(IriTemplate("http://ex.org/{}/", "")))
+    assertRejectedBy(Seq(severalAttributes), "SELECT ?n WHERE { ?m ex:name ?n . FILTER(?m = <http://ex.org/DE/1>) }", "several attributes")
+    assertRejectedBy(Seq(withIris(Product, "Product")), "SELECT ?p WHERE { ?p ex:producer 101 }", "Use <http://ex.org/Producer/101> instead")
     assertRejected(s"$Joined TRANSFORM(?m?p.l.toInt) }", "the query has none")
     assertRejected(s"$Joined TRANSFORM(?p?m.l.toInt && ?p?m.l.scl(+1)) }", "Several transformations")
     assertRejected("SELECT ?n WHERE { ?p ex:producer ?m ; ex:altProducer ?m . ?m ex:name ?n TRANSFORM(?p?m.l.toInt) }", "several predicates")

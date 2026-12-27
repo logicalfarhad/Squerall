@@ -155,6 +155,10 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
       case TextConstant(value) => dialect.text(value)
       case NumberConstant(value) => value.toString
       case BooleanConstant(value) => value.toString
+      case AsText(input, prefix, suffix) =>
+        val sql = select.expressionOf(input)
+        val text = if (isText(input)) sql else dialect.asText(sql)
+        if (prefix.isEmpty && suffix.isEmpty) text else s"CONCAT(${dialect.text(prefix)}, $text, ${dialect.text(suffix)})"
       case Comparison(left: Variable, operator, right: Variable) =>
         compare(operator, select.expressionOf(left), isText(left), select.expressionOf(right), isText(right))
       case Comparison(left, operator, right) =>

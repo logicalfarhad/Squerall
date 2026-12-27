@@ -48,7 +48,7 @@ Ontop also ran queries that Squerall rejects: `OPTIONAL`, `UNION`, `&&`, `||`, c
 
 - **Mappings** are in R2RML, with one IRI template per class, e.g. `http://example.com/Product/{nr}`. References to other entities are IRIs too.
 - **[lenses.json](lenses.json)** declares the key of each table, as Presto does not provide it. Ontop uses keys to avoid joining a table with itself.
-- **Four queries** are changed, in [queries](queries):
+- **Four queries** were changed, in [queries](queries). Squerall has since changed Q7, Q8 and Q10 in the same way, and moved to one template per class too:
   - Q7 and Q8 compare `?product` with an IRI instead of the number 9.
   - Q10 compares the identifier of the product with 9, as an IRI has no order.
   - Q6 looks for `prelate` instead of `%prelate%`, as `regex` takes real regular expressions.

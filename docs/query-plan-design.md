@@ -1,6 +1,6 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Steps 1 to 6 of the [order of work](#order-of-work) are built: both engines use the plan.*
+*Proposal, 26 December 2026. Steps 1 to 7 of the [order of work](#order-of-work) are built: both engines use the plan.*
 
 > **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
 
@@ -8,7 +8,7 @@ Squerall should translate each SPARQL query into one typed plan, and generate th
 
 The work splits into nine pull requests. The first four replace the internals, changing at most the columns of the results. The other five add features and fix three known differences from standard SPARQL.
 
-Two decisions are still open, listed [at the end](#decisions-needed).
+The decisions taken are [at the end](#decisions).
 
 ## The problem
 
@@ -76,7 +76,7 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 | SPARQL | Jena operator | Plan |
 | --- | --- | --- |
 | Triples | `bgp` | A `Scan` per star, with a `Join` between stars |
-| Constant object, e.g. `"Bolt"`, but no IRI before step 7 | `bgp` | `Filter` on the scanned column |
+| Constant object, e.g. `"Bolt"`, or constant IRI | `bgp` | `Filter` on the scanned column |
 | `FILTER`, with `&&`, `\|\|` and `!` | `filter` | `Filter` |
 | `OPTIONAL` | `leftjoin` | `LeftJoin`, holding the filters inside the `OPTIONAL` |
 | `UNION` | `union` | `Union` |
@@ -90,7 +90,7 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 
 ## Matching standard SPARQL
 
-Squerall started with three known differences in the queries it accepts. Each is fixed in the plan, so both engines get the fix. Step 6 fixed the first two, so only the one about IRIs remains.
+Squerall started with three known differences in the queries it accepts. Each is fixed in the plan, so both engines get the fix. Steps 6 and 7 fixed them, the last one only for mappings that opt in.
 
 The [comparison with Jena](../src/test/scala/org/squerall/JenaComparisonTest.scala) checks them, and found two more in the shape of the results. Steps 3 and 4 fixed both:
 
@@ -107,9 +107,9 @@ A column of the plan is a variable, so it can express neither. The columns of th
 
 ### IRIs need a gradual change
 
-Strict IRIs would break every join of the evaluation queries. All five templates in [their mappings](../evaluation/input_files/mappings.ttl) are `http://example.com/{…}`, so product 10 and producer 10 have the same IRI. References to other entities are mapped as plain values, which never equal an IRI in SPARQL.
+Strict IRIs would have broken every join of the evaluation queries. All five templates in [their mappings](../evaluation/input_files/mappings.ttl) were `http://example.com/{…}`, so product 10 and producer 10 had the same IRI. References to other entities were mapped as plain values, which never equal an IRI in SPARQL.
 
-The proposal is to apply strict rules only where the mappings give enough information:
+Strict rules only apply where the mappings give enough information:
 
 | Join between | Result |
 | --- | --- |
@@ -117,7 +117,11 @@ The proposal is to apply strict rules only where the mappings give enough inform
 | Two IRIs with different templates | No rows, as in SPARQL, with a warning |
 | An IRI and a plain value | Compares plain values as today, with a warning |
 
-Mappings opt in by giving an object its own `rr:template`, e.g. `http://example.com/Producer/{producer}`. The evaluation mappings would move to one template per class. Q7, Q8 and Q10 would then need new filters, as they compare `?product` with a number.
+Mappings opt in by giving an object its own `rr:template`, e.g. `http://example.com/Producer/{producer}`. The evaluation mappings now have one template per class. The filters of Q7, Q8 and Q10 changed, as they compared `?product` with a number.
+
+- **Sources that cannot match are not read.** Joining `?m` with the producers of products leaves people out, even if they also have the predicates of `?m`.
+- **Whole IRIs are only built when needed**, that is, when the IRIs of a variable follow several templates. Results then have whole IRIs too, and IDs otherwise.
+- **Comparing an IRI with a number or a text is rejected.** It would never match, so the error gives the IRI to use instead.
 
 ### Limits of OPTIONAL
 
@@ -159,7 +163,7 @@ Each step is one pull request that can be merged on its own. Work can stop after
 | 4 | **Done.** Presto switches, and the old planner is deleted | Only the columns, as in step 3 | Evaluation queries on live Presto |
 | 5 | **Done.** Constants, `&&`, `\|\|`, `!`, filters between variables, `HAVING` | New queries | Comparison with Jena |
 | 6 | **Done.** Missing values and column types | Yes, corrected | Comparison with Jena |
-| 7 | IRIs from the templates in the mappings | Only where mappings opt in | Comparison with Jena |
+| 7 | **Done.** IRIs from the templates in the mappings | Only where mappings opt in | Comparison with Jena |
 | 8 | `OPTIONAL` | New queries | Comparison with Jena |
 | 9 | `UNION` | New queries | Comparison with Jena |
 
@@ -184,9 +188,9 @@ CI runs this on Spark. Presto needs a server, so CI checks its generated SQL, an
 - **Execution times may change.** Rerun the evaluation on both engines after steps 3 and 4. Results from before and after should not be mixed.
 - **Presto 304 is old** and may lack some SQL. Each new feature needs a check on it, and moving to Trino may become necessary.
 
-## Decisions needed
+## Decisions
 
 - [x] **Build this, or adopt Ontop?** Build this. The recommendation was to adopt Ontop, as it [ran the 9 evaluation queries](../evaluation/ontop/README.md) with the same results, and to build this only if Squerall's own approach is the research subject, or if Spark is required and Ontop falls short on it.
 - [x] **Which names do result columns get?** Those of the query, so `?l` returns `l`. Scripts reading `p_label_ex` need updating.
-- [ ] **What happens when an IRI is joined with a plain value?** Recommended: keep today's comparison with a warning, as rejecting it would break existing mappings.
-- [ ] **Do the evaluation mappings move to one IRI template per class?** Recommended: yes, in step 7, along with the filters of Q7, Q8 and Q10.
+- [x] **What happens when an IRI is joined with a plain value?** Only IDs are compared, with a warning, as rejecting it would break existing mappings.
+- [x] **Do the evaluation mappings move to one IRI template per class?** Yes, along with the filters of Q7, Q8 and Q10.

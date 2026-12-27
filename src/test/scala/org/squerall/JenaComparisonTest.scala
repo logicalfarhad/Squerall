@@ -29,7 +29,7 @@ class JenaComparisonTest {
   private def write(name: String, content: String): String =
     JFiles.write(folder.getRoot.toPath.resolve(name), content.getBytes("UTF-8")).toString
 
-  private def onSquerall(query: String): Seq[Seq[String]] = {
+  private def onSquerall(query: String, reduceIris: Boolean = true): Seq[Seq[String]] = {
     def uri(table: Table) = s"file://${folder.getRoot}/${table.name}"
 
     Tables.foreach(table => write(table.name, table.csv))
@@ -42,7 +42,7 @@ class JenaComparisonTest {
     val executor = new SparkExecutor("local[1]", None) {
       override def run(data: DataFrame): Results = {
         val collected = data.collect().toSeq.map(_.toSeq)
-        rows = collected.map(_.map(value => if (value == null) Missing else normalize(value.toString)))
+        rows = collected.map(_.map(value => if (value == null) Missing else if (reduceIris) normalize(idOf(value.toString)) else value.toString))
         new Results(data.columns, collected.size, collected)
       }
     }
@@ -136,6 +136,51 @@ class JenaComparisonTest {
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v < 9.5) }")
   }
 
+  @Test def joinsOnlyTheSameIris(): Unit = {
+    // Person 100 is not producer 100
+    assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n }")
+    assertSame("SELECT ?t ?l ?n WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n }")
+    // Owned by producers or by people
+    assertSame("SELECT ?x ?n WHERE { ?o ex:owner ?x . ?x ex:name ?n }")
+    assertSame("SELECT ?o ?n WHERE { ?o ex:owner ?x . ?x ex:name ?n }")
+    assertSame("SELECT ?n WHERE { ?o ex:owner ?x . ?x a ex:Person ; ex:name ?n }")
+    assertSame("SELECT ?n WHERE { ?o a ex:Shop ; ex:owner ?x . ?x ex:name ?n }")
+    assertSame("SELECT ?x (COUNT(?o) AS ?c) WHERE { ?o ex:owner ?x } GROUP BY ?x")
+  }
+
+  @Test def filtersIris(): Unit = {
+    val product = "?p ex:label ?l ; ex:producer ?m ; ex:altProducer ?a"
+    assertSame(s"SELECT ?l WHERE { $product . FILTER(?m = <${iri("Producer", "100")}>) }")
+    assertSame(s"SELECT ?l WHERE { $product . FILTER(<${iri("Producer", "100")}> != ?m) }")
+    assertSame(s"SELECT ?l WHERE { $product . FILTER(?m != <${iri("Person", "100")}>) }")
+    assertSame(s"""SELECT ?l WHERE { $product . FILTER(?m = <${iri("Person", "100")}> || ?l = "Bolt") }""")
+    assertSame(s"SELECT ?l WHERE { $product . FILTER(?p = <${iri("Product", "2")}>) }")
+    assertSame(s"SELECT ?l WHERE { $product . FILTER(?p != ?m && ?m != ?a) }")
+    assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x = <${iri("Person", "100")}>) }")
+    assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x != <${iri("Person", "100")}>) }")
+    assertSame("SELECT ?l ?n WHERE { ?s a ex:Shop ; ex:label ?l ; ex:owner ?x ; ex:supplier ?m . ?x ex:name ?n . FILTER(?x != ?m) }")
+    assertSame("SELECT ?n WHERE { ?o ex:owner ?x ; ex:supplier ?m . ?m a ex:Producer ; ex:name ?n . FILTER(?x = ?m) }")
+  }
+
+  @Test def constantIris(): Unit = {
+    assertSame(s"SELECT ?l ?v WHERE { <${iri("Product", "2")}> ex:label ?l ; ex:value ?v }")
+    assertSame(s"SELECT ?l WHERE { ?p ex:label ?l ; ex:producer <${iri("Producer", "100")}> }")
+    assertSame(s"SELECT ?n WHERE { <${iri("Product", "1")}> ex:producer ?m . ?m ex:name ?n }")
+    assertSame(s"SELECT ?n WHERE { <${iri("Person", "100")}> ex:name ?n }")
+    assertSame(s"SELECT ?o WHERE { ?o ex:owner <${iri("Person", "100")}> }")
+    assertSame(s"SELECT ?t WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:producer <${iri("Producer", "102")}> }")
+  }
+
+  @Test def returnsNothingIfIrisNeverMatch(): Unit = {
+    def assertEmpty(pattern: String): Unit = assertKnownDifference(s"SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m . $pattern }")()()
+
+    assertEmpty("?m a ex:Person ; ex:name ?n")
+    assertEmpty(s"FILTER(?m = <${iri("Person", "100")}>)")
+    assertEmpty(s"FILTER(?p = ?m)")
+    assertEmpty(s"?p ex:altProducer <${iri("Person", "100")}>")
+    assertEmpty(s"?p ex:altProducer <http://elsewhere.org/100>")
+  }
+
   @Test def constantObjects(): Unit = {
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:country \"DE\" }")
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value 10 }")
@@ -209,15 +254,23 @@ class JenaComparisonTest {
       Seq("Anvil", "7"), Seq("Bolt", "3"), Seq("Crate", "1"))(
       Seq("Anvil", "7"), Seq("Bolt", "3"), Seq("Crate", "1"), Seq("Driller's", "large"))
 
-  @Test def joinsDifferentEntitiesHavingTheSameId(): Unit =
+  @Test def comparesOnlyTheIdsOfReferencesWithoutTemplate(): Unit = {
     // Person 100 is not producer 100
-    assertKnownDifference("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n . FILTER(?l = \"Bolt\") }")(
+    assertKnownDifference("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:maker ?m . ?m ex:name ?n . FILTER(?l = \"Bolt\") }")(
       Seq("Bolt", "Acme"), Seq("Bolt", "Ann"))(
       Seq("Bolt", "Acme"))
-
-  @Test def filtersIrisByTheirId(): Unit =
-    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:producer ?m . FILTER(?m = 101) }")(
+    assertKnownDifference("SELECT ?l WHERE { ?p ex:label ?l ; ex:maker ?m . FILTER(?m = 101) }")(
       Seq("Anvil"))()
+  }
+
+  @Test def returnsIdsOrWholeIris(): Unit = {
+    def returned(query: String): Set[String] = onSquerall(QueryPrefix + query, reduceIris = false).map(_.head).toSet
+
+    assertEquals(Set("100", "101", "102"), returned("SELECT ?m WHERE { ?m a ex:Producer ; ex:name ?n }"))
+    // IDs would not tell producers and people apart
+    assertEquals(Set(iri("Producer", "100"), iri("Producer", "101"), iri("Producer", "102"), iri("Person", "100"), iri("Person", "7")),
+      returned("SELECT ?x WHERE { ?x ex:name ?n }"))
+  }
 
 }
 
@@ -240,6 +293,8 @@ object JenaComparisonTest {
   /** Number whose type is missing in the mappings */
   private case object Untyped extends Kind
   private case class Reference(table: String) extends Kind
+  /** Reference that the mappings give as a plain value, instead of an IRI */
+  private case class PlainReference(table: String) extends Kind
 
   private def iri(table: String, id: String): String = s"http://ex.org/$table/$id"
 
@@ -248,14 +303,14 @@ object JenaComparisonTest {
 
     def csv: String = (("id" +: columns.map(_._1)) +: rows).map(_.mkString(",")).mkString("", "\n", "\n")
 
-    /** References are mapped as plain values, the only way that Squerall supports */
     def mapping(uri: String): String = {
       val predicates = columns.map { case (column, kind) =>
-        val datatype = kind match {
-          case Number(datatype) => s"; rr:datatype <${datatype.getURI}>"
-          case _ => ""
+        val value = kind match {
+          case Number(datatype) => s"""rml:reference "$column"; rr:datatype <${datatype.getURI}>"""
+          case Reference(table) => s"""rr:template "${iri(table, s"{$column}")}" """
+          case _ => s"""rml:reference "$column" """
         }
-        s"""rr:predicateObjectMap [ rr:predicate ex:$column; rr:objectMap [ rml:reference "$column"$datatype ] ]"""
+        s"""rr:predicateObjectMap [ rr:predicate ex:$column; rr:objectMap [ $value ] ]"""
       }
       s"""<#$name> rml:logicalSource [ rml:source "$uri"; nosql:store nosql:csv ];
          |  rr:subjectMap [ rr:template "${iri(name, "{id}")}"; rr:class ex:$name ];
@@ -273,6 +328,7 @@ object JenaComparisonTest {
             case Number(datatype) => model.createTypedLiteral(value, datatype)
             case Untyped => model.createTypedLiteral(value, XSDDatatype.XSDdecimal)
             case Reference(table) => model.createResource(iri(table, value))
+            case PlainReference(table) => model.createResource(iri(table, value))
           }
           subject.addProperty(model.createProperty(Namespace + column), node)
         }
@@ -284,16 +340,22 @@ object JenaComparisonTest {
       Seq("label" -> Text, "value" -> Number(XSDDatatype.XSDinteger), "weight" -> Number(XSDDatatype.XSDdecimal),
         "rating" -> Number(XSDDatatype.XSDdouble), "size" -> Number(XSDDatatype.XSDint), "untyped" -> Untyped,
         "code" -> Text, "country" -> Text, "comment" -> Text,
-        "producer" -> Reference("Producer"), "altProducer" -> Reference("Producer")),
+        "producer" -> Reference("Producer"), "altProducer" -> Reference("Producer"),
+        "maker" -> PlainReference("Producer")),
       Seq(
-        Seq("1", "Bolt", "5", "5.5", "4.5", "3", "5.5", "d", "DE", "Shiny", "100", "100"),
-        Seq("2", "Anvil", "10", "7.25", "", "7", "10", "c", "DE", "", "101", "100"),
-        Seq("3", "Crate", "20", "1", "10", "1", "20", "b", "FR", "", "100", "101"),
-        Seq("4", "Driller's", "9", "2.1", "", "large", "9", "a", "FR", "Sharp", "102", "102"))),
+        Seq("1", "Bolt", "5", "5.5", "4.5", "3", "5.5", "d", "DE", "Shiny", "100", "100", "100"),
+        Seq("2", "Anvil", "10", "7.25", "", "7", "10", "c", "DE", "", "101", "100", "101"),
+        Seq("3", "Crate", "20", "1", "10", "1", "20", "b", "FR", "", "100", "101", "100"),
+        Seq("4", "Driller's", "9", "2.1", "", "large", "9", "a", "FR", "Sharp", "102", "102", "102"))),
     Table("Producer", Seq("name" -> Text), Seq(Seq("100", "Acme"), Seq("101", "Bosch"), Seq("102", "Cogs"))),
     Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"))),
     Table("Review", Seq("title" -> Text, "product" -> Reference("Product")),
-      Seq(Seq("1", "Good", "1"), Seq("2", "Bad", "1"), Seq("3", "Fine", "4"))))
+      Seq(Seq("1", "Good", "1"), Seq("2", "Bad", "1"), Seq("3", "Fine", "4"))),
+    // Owners are people in one table, and producers in the other
+    Table("Shop", Seq("label" -> Text, "owner" -> Reference("Person"), "supplier" -> Reference("Producer")),
+      Seq(Seq("21", "Corner", "100", "100"), Seq("22", "Market", "7", "101"))),
+    Table("Outlet", Seq("owner" -> Reference("Producer"), "supplier" -> Reference("Producer")),
+      Seq(Seq("31", "100", "100"), Seq("32", "102", "101"))))
 
   private lazy val Graph: Model = {
     val model = ModelFactory.createDefaultModel()
@@ -301,9 +363,11 @@ object JenaComparisonTest {
     model
   }
 
-  /** IRIs are reduced to their ID, which is what Squerall returns */
+  /** IRIs are reduced to their ID, which is what Squerall returns unless it is ambiguous */
+  private def idOf(value: String): String = if (value.startsWith("http://ex.org/")) value.split("/").last else value
+
   private def show(node: RDFNode): String =
-    if (node.isResource) node.asResource.getURI.split("/").last else normalize(node.asLiteral.getLexicalForm)
+    if (node.isResource) idOf(node.asResource.getURI) else normalize(node.asLiteral.getLexicalForm)
 
   /** The same number may be written in several ways, e.g. 15 and 15.0 */
   private def normalize(value: String): String =

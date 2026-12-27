@@ -81,12 +81,11 @@ object SupportedFragment {
       val (subject, predicate, obj) = (triple.getSubject, triple.getPredicate, triple.getObject)
 
       if (Seq(subject, obj).exists(Var.isBlankNodeVar)) unsupported(s"blank nodes, use variables instead")
-      if (!subject.isVariable) unsupported(s"the constant subject $subject")
+      if (!subject.isVariable && !subject.isURI) unsupported(s"the subject $subject, only variables and IRIs")
       if (!predicate.isURI) unsupported(s"the variable predicate $predicate")
       if (predicate == RdfTypeNode) {
         if (!obj.isURI) unsupported(s"rdf:type followed by $obj, only by a class")
       } else if (obj.isLiteral) checkConstant(NodeValue.makeNode(obj))
-      else if (!obj.isVariable) unsupported(s"the IRI $obj as an object, only variables and literals")
       if (subject == obj) unsupported(s"$subject being both the subject and the object of a triple")
     })
 
@@ -108,7 +107,7 @@ object SupportedFragment {
     val all = objects ++ subjects
 
     filtered.foreach(variable =>
-      if (!objects(variable)) unsupported(s"FILTER on $variable, which is not the object of any triple"))
+      if (!all(variable)) unsupported(s"FILTER on $variable, which is not in any triple"))
 
     if (query.hasGroupBy) query.getGroupBy.getVars.asScala.map(_.toString).foreach(variable =>
       if (subjects(variable)) unsupported(s"GROUP BY $variable, which is the subject of a triple"))
@@ -139,6 +138,7 @@ object SupportedFragment {
     case comparison: ExprFunction2 if Comparisons(comparison.getOpName) =>
       Seq(comparison.getArg1, comparison.getArg2).flatMap {
         case operand if operand.isVariable => Seq(operand.asVar.toString)
+        case operand if operand.isConstant && operand.getConstant.isIRI => Nil
         case operand if operand.isConstant => checkConstant(operand.getConstant); Nil
         case _: ExprAggregator => Nil
         case operand => unsupported(s"$operand in FILTER or HAVING, only variables, constants and aggregations")
@@ -159,5 +159,5 @@ object SupportedFragment {
 
   private def checkConstant(value: NodeValue): Unit =
     if (!value.isNumber && !value.isBoolean && !value.isString)
-      unsupported(s"$value as a constant, only numbers, booleans and strings")
+      unsupported(s"$value as a constant, only IRIs, numbers, booleans and strings")
 }

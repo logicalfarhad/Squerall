@@ -52,15 +52,18 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
         throw new SquerallException(s"The mappings use the source '$path', which is missing in $configFile"))
       val mapped = predicates.map(predicate => mappingOf(mapping, path, predicate))
 
-      DataSource(path, sourceType, idAttributeOf(mapping, path), mapped.map(p => p.predicate -> p.attribute),
+      val (idAttribute, idTemplate) = parseTemplate(subjectTemplateOf(mapping, path))
+
+      DataSource(path, sourceType, idAttribute, mapped.map(p => p.predicate -> p.attribute),
         mapped.flatMap(_.function) ++ subjectFunctions(mapping, path), config.options, config.entity,
-        mapped.flatMap(p => p.numberType.map(p.predicate -> _)).toMap)
+        mapped.flatMap(p => p.numberType.map(p.predicate -> _)).toMap,
+        Some(idTemplate), mapped.flatMap(p => p.template.map(p.predicate -> _)).toMap)
     }).distinct // Mappings reading the same data would duplicate it
   }
 
   private def mappingOf(mapping: Resource, source: String, predicate: String): MappedPredicate = {
     val solutions = select(
-      s"""SELECT ?om ?r ?datatype WHERE {
+      s"""SELECT ?om ?r ?datatype ?template ?termType WHERE {
          |  ?mp rr:subjectMap ?sm .
          |  ?sm rr:template ?id .
          |  ?mp rr:predicateObjectMap ?pom .
@@ -68,6 +71,8 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
          |  ?pom rr:objectMap ?om .
          |  OPTIONAL { ?om rml:reference ?r }
          |  OPTIONAL { ?om rr:datatype ?datatype }
+         |  OPTIONAL { ?om rr:template ?template }
+         |  OPTIONAL { ?om rr:termType ?termType }
          |}""".stripMargin, Some(mapping))
 
     val solution = solutions.lastOption.getOrElse(
@@ -78,12 +83,17 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     if (objectMap.isURIResource) { // the case of FunctionMap
       val function = functionCall(objectMap.getURI, source)
       val attribute = function.fold("")(_.attribute)
-      MappedPredicate(predicate, attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)), numberType)
+      MappedPredicate(predicate, attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)), numberType, None)
+    } else if (solution.contains("template")) {
+      if (Option(solution.get("termType")).exists(termType => splitIri(termType.toString)._2 != "IRI"))
+        throw new SquerallException(s"The rr:template of $predicate in '$source' has another rr:termType than rr:IRI")
+      val (attribute, template) = parseTemplate(solution.get("template").toString)
+      MappedPredicate(predicate, attribute, None, None, Some(template))
     } else {
       val attribute = Option(solution.get("r")).getOrElse(throw new SquerallException(
         s"Relevant source '$source' detected but $predicate cannot be read due to mappings issues. " +
-          "For example, are you using `rr:parentTriplesMap` instead of `rml:reference`?"))
-      MappedPredicate(predicate, attribute.toString, None, numberType)
+          "For example, are you using `rr:parentTriplesMap` instead of `rml:reference` or `rr:template`?"))
+      MappedPredicate(predicate, attribute.toString, None, numberType, None)
     }
   }
 
@@ -120,17 +130,14 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     }
   }
 
-  private def idAttributeOf(mapping: Resource, source: String): String = {
-    val template = select(
+  private def subjectTemplateOf(mapping: Resource, source: String): String =
+    select(
       """SELECT ?t WHERE {
         |  ?mp rr:subjectMap ?sm .
         |  ?sm rr:template ?t .
         |}""".stripMargin, Some(mapping)
     ).lastOption.map(_.get("t").toString).getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
-
-    idAttributeIn(template)
-  }
 
   /** @param mapping what ?mp stands for in the query, any mapping by default */
   private def select(query: String, mapping: Option[Resource] = None): Seq[QuerySolution] = {
@@ -147,23 +154,25 @@ object Mapper {
 
   private implicit val sourceConfigReads: Reads[SourceConfig] = Json.reads[SourceConfig]
 
-  /** Attribute that a predicate is mapped to, with the function transforming it and its type if there are any */
+  /** Attribute that a predicate is mapped to, with the function transforming it, its type and its template if there are any */
   private case class MappedPredicate(predicate: String,
                                      attribute: String,
                                      function: Option[MappedFunction],
-                                     numberType: Option[NumberType])
+                                     numberType: Option[NumberType],
+                                     template: Option[IriTemplate])
 
   private case class FunctionCall(attribute: String, transformation: String)
 
   private val Placeholder = "\\{([^{}]+)\\}".r
 
   /**
-   * Attribute in the last part of a template having any, e.g. http://example.com/{nr} or http://example.com/item-{nr}
-   * -> nr. IDs made of several attributes cannot be joined with a single one, so they are rejected
+   * Splits a template at the attribute in its last part having any, e.g. http://example.com/item-{nr} -> nr. IDs made of several attributes cannot be joined with a single one, so they are rejected
    */
-  private[squerall] def idAttributeIn(template: String): String =
+  private[squerall] def parseTemplate(template: String): (String, IriTemplate) =
     template.split("/").reverseIterator.map(Placeholder.findAllMatchIn(_).map(_.group(1)).toList).find(_.nonEmpty) match {
-      case Some(List(attribute)) => attribute
+      case Some(List(attribute)) =>
+        val id = Placeholder.findAllMatchIn(template).toList.last
+        (attribute, IriTemplate(Placeholder.replaceAllIn(template.substring(0, id.start), "{}"), template.substring(id.end)))
       case _ => throw new SquerallException(
         s"The rr:template '$template' needs exactly one attribute as ID, e.g. http://example.com/{id}")
     }

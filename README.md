@@ -13,7 +13,7 @@ To get an understanding of Squerall basics, which also helps understand the inst
 ### 1. Mapping Language and Data Lake Schema
 A virtual schema is added to the Data Lake by _mapping_ data elements, e.g., tables and attributes to ontology concepts, e.g., classes and predicates. We benefit from [RML](http://rml.io/) mappings to express those schema mapping links.
 
-An example of such mappings is given below. It maps a collection named _Offer_ (`rml:source "//Offer"`) in a MongoDB database to an ontology class _Offer_ (`rr:class schema:Offer`), meaning that every document in the collection is of type `schema:Offer`. The mappings also link the collection fields `validTo`, `publisher` and `producer` to ontology predicates `bsbm:validTo`, `dc:publisher` and `bsbm:producer`, respectively. The `_id` field found in `rr:subjectMap rr:template "http://example.com/{_id}"` triple points to the primary key of the MongoDB collection.
+An example of such mappings is given below. It maps a collection named _Offer_ (`rml:source "//Offer"`) in a MongoDB database to an ontology class _Offer_ (`rr:class schema:Offer`), meaning that every document in the collection is of type `schema:Offer`. The mappings also link the collection fields `validTo`, `publisher` and `producer` to ontology predicates `bsbm:validTo`, `dc:publisher` and `bsbm:producer`, respectively. The `_id` field found in `rr:subjectMap rr:template "http://example.com/Offer/{_id}"` triple points to the primary key of the MongoDB collection.
 
 ```turtle
 <#OfferMapping>
@@ -22,7 +22,7 @@ An example of such mappings is given below. It maps a collection named _Offer_ (
 		nosql:store nosql:mongodb
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{_id}";
+		rr:template "http://example.com/Offer/{_id}";
 		rr:class schema:Offer
 	];
 
@@ -38,9 +38,11 @@ An example of such mappings is given below. It maps a collection named _Offer_ (
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:producer;
-		rr:objectMap [rml:reference "producer"]
+		rr:objectMap [rr:template "http://example.com/Producer/{producer}"]
 	] .
 ```
+
+Attributes that refer to other entities, like `producer`, use `rr:template` with the same template as the `rr:subjectMap` of these entities, whatever the name of the attribute. Give each class its own template, so that product 10 is not taken for producer 10. With `rml:reference` instead, joins only compare the IDs, and a warning is logged.
 
 Note the presence of the triple `nosql:store nosql:mongodb`, it contains an addition to RML mappings from the [NoSQL ontology](http://purl.org/db/nosql#) to allow stating what type of source it is being mapped.
 
@@ -83,14 +85,14 @@ Filter      := FILTER (Condition)
 Condition   := Operand FiltOpe Operand
              | regex(Var, "%string%")
              | Condition && Condition | Condition || Condition | !(Condition)
-Operand     := Var | Literal
+Operand     := Var | IRI | Literal
 FiltOpe     := = | != | < | <= | > | >=
-TP          := Var IRI (Var | Literal) . | Var rdf:type IRI .
+TP          := (Var | IRI) IRI (Var | IRI | Literal) . | Var rdf:type IRI .
 Var         := "?string"
 Modifiers   := (GROUP BY Var+ (HAVING (Condition))?)? (ORDER BY (ASC|DESC)? Var ...)? (LIMIT k)?
 ```
 
-Literals are numbers, booleans and strings. In `HAVING`, operands can also be aggregates, e.g. `HAVING (COUNT(?offer) > 5)`.
+IRIs can only be compared with `=` and `!=`, and with other IRIs: `FILTER (?product = <http://example.com/Product/9>)`. This needs an `rr:template` in the mappings. Literals are numbers, booleans and strings. In `HAVING`, operands can also be aggregates, e.g. `HAVING (COUNT(?offer) > 5)`.
 
 In `regex`, `%` matches any sequence of characters and `_` any single one, as in SQL `LIKE`.
 
@@ -98,8 +100,7 @@ The result columns are named after the variables of the query, so `?p` returns `
 
 Anything else is rejected with an error saying what is not supported, before any data is read. In particular:
 * `OPTIONAL`, `UNION`, `MINUS`, `BIND`, `VALUES`, `OFFSET`, property paths and sub-queries.
-* IRIs as subject or object.
-* Filters on a variable that is only a _subject_, and those computing values, e.g. `FILTER (?price * 2 > 10)`.
+* Filters computing values, e.g. `FILTER (?price * 2 > 10)`.
 * Object-to-object joins, and a predicate used twice with the same subject.
 * Grouping by a _subject_ variable.
 * Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
@@ -109,7 +110,8 @@ Anything else is rejected with an error saying what is not supported, before any
 Only rows having a value for every predicate of the query are returned.
 
 Some results still differ from standard SPARQL:
-* Joins and filters compare the plain values of the sources, not IRIs. A filter on a join variable takes its ID: `FILTER (?product = 9)`.
+* References mapped with `rml:reference` are plain values, so joins only compare IDs. A filter on them takes an ID: `FILTER (?product = 9)`.
+* IRIs are returned as their ID, e.g. `9`, and sorted by it. They are only returned whole if the same variable has IRIs of several templates.
 * Values that do not fit the `rr:datatype` in the mappings, e.g. `large` as an `xsd:integer`, count as missing.
 * Numbers in CSV files are compared as text if the mappings do not declare their `rr:datatype`.
 

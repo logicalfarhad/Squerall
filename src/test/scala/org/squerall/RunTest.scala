@@ -134,9 +134,9 @@ class RunTest {
   @Test def rejectsBeforeReadingAnyData(): Unit =
     try {
       new Run(new SparkExecutor("local[1]", None)).application(
-        write("query", "SELECT ?l WHERE { <http://ex.org/Bolt> <http://ex.org/v/label> ?l }"), "absent", "absent")
+        write("query", "SELECT ?l WHERE { ?p <http://ex.org/v/label> ?l } OFFSET 1"), "absent", "absent")
       fail("Should have been rejected")
     } catch {
-      case e: SquerallException => assertTrue(e.getMessage, e.getMessage.contains("constant subject"))
+      case e: SquerallException => assertTrue(e.getMessage, e.getMessage.contains("OFFSET"))
     }
 }

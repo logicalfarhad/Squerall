@@ -1,6 +1,6 @@
 package org.squerall.plan
 
-import org.squerall.{DataSource, Transformation}
+import org.squerall.{DataSource, IriTemplate, Transformation}
 
 /**
  * What a query computes, whatever the engine. Every operator returns rows whose columns are variables of the query.
@@ -9,6 +9,18 @@ import org.squerall.{DataSource, Transformation}
  */
 sealed trait Plan {
   def variables: Seq[Variable]
+
+  def termOf(variable: Variable): Term = this match {
+    case Scan(_, columns) => columns.find(_.variable == variable).fold[Term](Plain)(_.term)
+    case Filter(input, _) => input.termOf(variable)
+    case Join(left, right) => (if (left.variables.contains(variable)) left else right).termOf(variable)
+    case Union(inputs) => inputs.head.termOf(variable)
+    case Aggregate(input, by, _) => if (by.contains(variable)) input.termOf(variable) else Plain
+    case Project(input, _) => input.termOf(variable)
+    case Distinct(input) => input.termOf(variable)
+    case Sort(input, _) => input.termOf(variable)
+    case Limit(input, _) => input.termOf(variable)
+  }
 }
 
 /**
@@ -22,7 +34,19 @@ case class Scan(source: DataSource, columns: Seq[Column]) extends Plan {
 }
 
 /** Attribute of a source, after transforming its values, and the variable it becomes */
-case class Column(variable: Variable, attribute: String, transformations: Seq[Transformation] = Nil)
+case class Column(variable: Variable, attribute: String, transformations: Seq[Transformation] = Nil, term: Term = Plain)
+
+/** What the values of a variable stand for. It is the same wherever the variable is */
+sealed trait Term
+
+/** Values as the source has them */
+case object Plain extends Term
+
+/** IDs of IRIs that all follow the same template, so comparing IDs is enough */
+case class IriId(template: IriTemplate) extends Term
+
+/** Whole IRIs, for variables whose IRIs follow several templates */
+case object WholeIri extends Term
 
 case class Filter(input: Plan, condition: Expr) extends Plan {
   override def variables: Seq[Variable] = input.variables

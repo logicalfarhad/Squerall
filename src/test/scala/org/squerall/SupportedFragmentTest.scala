@@ -10,7 +10,8 @@ class SupportedFragmentTest {
   private def plan(query: String): Plan = {
     val (sparql, transformations) = JoinTransformation.extract("PREFIX ex: <http://ex.org/v/> " + query)
     new PlanBuilder((_, pairs) =>
-      Seq(DataSource("source", "csv", "id", pairs.toSeq.map { case (predicate, _) => predicate -> "attribute" }, Nil, Map.empty, "source"))
+      Seq(DataSource("source", "csv", "id", pairs.toSeq.map { case (predicate, _) => predicate -> "attribute" }, Nil, Map.empty, "source",
+        idTemplate = Some(IriTemplate("http://ex.org/v/", ""))))
     ).build(sparql, transformations)
   }
 
@@ -28,9 +29,10 @@ class SupportedFragmentTest {
   private val Join = "?p ex:label ?l . ?p ex:producer ?m . ?m ex:name ?n ."
 
   @Test def rejectsConstants(): Unit = {
-    assertPatternRejected("?p ex:producer ex:Acme", "as an object")
+    assertPatternRejected("?p ex:producer ex:Acme", "Use rr:template")
     assertPatternRejected("?p ex:country \"DE\"@en", "as a constant")
-    assertPatternRejected("ex:Bolt ex:value ?v", "constant subject")
+    assertPatternRejected("ex:Bolt ex:value ?v", "no variable connects")
+    assertPatternRejected("?p ex:country \"DE\" . \"Bolt\" ex:value ?v", "only variables and IRIs")
   }
 
   @Test def rejectsOtherTriples(): Unit = {
@@ -60,11 +62,15 @@ class SupportedFragmentTest {
     Seq("?v + 1 > 4", "?v > 1 && ?v + 1 > 4", "?v", "true", "bound(?v)", "?v IN (1, 2)",
       "EXISTS { ?p ex:price ?x }", "str(?v) = \"1\"").foreach(filter =>
       assertPatternRejected(s"$value FILTER($filter)", "FILTER"))
-    Seq("ex:Acme", "\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en").foreach(constant =>
+    Seq("\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en").foreach(constant =>
       assertPatternRejected(s"$value FILTER(?v = $constant)", "as a constant"))
-    assertPatternRejected("FILTER(?p = 1)", "FILTER on ?p")
+    assertPatternRejected(s"$value FILTER(?v = ex:Acme)", "do not have an rr:template")
+    assertPatternRejected("FILTER(?p = 1)", "Use <http://ex.org/v/1> instead")
+    assertPatternRejected("FILTER(?p < ex:Bolt)", "only with = and !=")
+    assertPatternRejected("FILTER(ex:Bolt = ex:Bolt)", "two constants")
+    assertPatternRejected("FILTER regex(?p, \"%Bolt%\")", "whose values are IRIs")
     assertPatternRejected("FILTER(?absent = 1)", "FILTER on ?absent")
-    assertPatternRejected("FILTER(?l = \"a\" || ?p = 1)", "FILTER on ?p")
+    assertPatternRejected("FILTER(?l = \"a\" || ?p = 1)", "make IRIs of it")
   }
 
   @Test def rejectsRegularExpressions(): Unit = {

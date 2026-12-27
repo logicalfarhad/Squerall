@@ -19,6 +19,9 @@ case class Comparison(left: Expr, operator: Comparison.Operator, right: Expr) ex
 /** @param pattern as in SQL LIKE, where % matches any characters and _ a single one */
 case class Like(input: Expr, pattern: String) extends Expr
 
+/** Text made of the value of a variable, whatever its type, between two others */
+case class AsText(input: Variable, prefix: String = "", suffix: String = "") extends Expr
+
 case class And(left: Expr, right: Expr) extends Expr
 
 case class Or(left: Expr, right: Expr) extends Expr
