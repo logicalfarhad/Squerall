@@ -117,6 +117,8 @@ Anything else is rejected with an error saying what is not supported, before any
 * Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
 * Mappings whose `rr:template` ends with several attributes, e.g. `http://example.com/{country}-{nr}`.
 * Predicates mapped several times in the same mapping.
+* Comparing a number with a text, e.g. `FILTER (?price > "5")`, if the mappings declare its `rr:datatype`.
+* Joining, comparing or grouping by IRIs whose `rr:template` has several attributes, e.g. `http://example.com/{country}/{nr}`, and `DISTINCT` on them. Only the last attribute is read, so number 1 of one country would match number 1 of another.
 * `TRANSFORM` on a join that the query does not have.
 
 Only rows having a value for every predicate of the query are returned.
@@ -124,9 +126,8 @@ Only rows having a value for every predicate of the query are returned.
 Some results still differ from standard SPARQL:
 * References mapped with `rml:reference` are plain values, so joins only compare IDs. A filter on them takes an ID: `FILTER (?product = 9)`.
 * IRIs are returned as their ID, e.g. `9`, and sorted by it. They are only returned whole if the same variable has IRIs of several templates.
-* Only the last attribute of a template is the ID. With `http://example.com/{country}/{nr}`, number 1 of one country joins number 1 of another.
 * Values that do not fit the `rr:datatype` in the mappings, e.g. `large` as an `xsd:integer`, count as missing.
-* Numbers in CSV files are compared as text if the mappings do not declare their `rr:datatype`.
+* Numbers in CSV files are sorted, joined and compared with each other as text if the mappings do not declare their `rr:datatype`. Comparing them with a number, e.g. `FILTER (?price > 5)`, works without it.
 
 ### 4. Data Transformations for joins
 Data from different data sources may not be readily joinable. Squerall allows the users to declare transformations that are executed on the fly on query-time on join keys. Transformations that hold for all queries can be declared at the mapping level, and those that change from one query to another at the query level.
@@ -167,7 +168,7 @@ This adds 123 to the values of the attribute `producer` when a query joins them.
 #### 4.2 Query level (experimental)
 Users add a clause at the very end of the basic graph pattern (BGP), in this way:
 `TRANSFORM(?leftVariable?rightVariable.[l|r].[transformation]+)`, separating several ones with `&&`. For example, `TRANSFORM(?author?book.l.scl(+123))` instructs Squerall to add 123 to all join values of the left star (e.g., author.hasBook). With `.r` instead, i.e. `TRANSFORM(?author?book.r.scl(+123))`, the transformation(s) apply to the ID of the right star. The list of available transformations is as follows:
-- `scl(+int)`, `scl(-int)`, `scl(*int)` shift or scale the join values up or down with a certain numerical value. The operator is mandatory.
+- `scl(+int)`, `scl(-int)`, `scl(*int)` shift or scale the join values up or down with a certain numerical value. The operator is mandatory. Text, e.g. from CSV files, is read as integers, and anything else in it counts as missing.
 - `toInt` cast the join values to integers.
 - `skp(val)` skip a value, so no join using it is possible.
 - `substit(val1,val2)` substitute the value `val1` with `val2` whenever encountered in the join values.

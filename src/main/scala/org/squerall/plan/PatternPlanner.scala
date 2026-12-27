@@ -25,6 +25,7 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
     val stars = subjects.zipWithIndex.map { case (subject, i) => star(subject, i, triples) }
     val matching = keepMatchingSources(stars)
     val used = matching.getOrElse(stars)
+    checkJoins(used)
     val terms = termsOf(used)
     val inputs = used.map(readStar(_, terms, triples, transformations))
 
@@ -118,6 +119,12 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
     else keepMatchingSources(matching)
   }
 
+  /** Variables found several times are compared */
+  private def checkJoins(stars: Seq[Star]): Unit =
+    stars.flatMap(star => star.subject +: star.objects.map(_._1.getObject)).filter(_.isVariable).groupBy(identity).foreach {
+      case (variable, found) => if (found.size > 1) stars.flatMap(_.templatesOf(variable)).flatten.foreach(IriRules.requireOneAttribute)
+    }
+
   private def termsOf(stars: Seq[Star]): Map[Node, Term] =
     stars.flatMap(star => star.subject +: star.objects.map(_._1.getObject)).distinct.filter(_.isVariable).map(variable => {
       val templates = stars.flatMap(_.templatesOf(variable)).distinct
@@ -127,7 +134,7 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
           if (templates.size > 1) logger.warn(s"$variable is an IRI in some mappings and a plain value in others, so only " +
             "IDs are compared. Use rr:template instead of rml:reference to compare IRIs")
           Plain
-        case _ => WholeIri
+        case _ => WholeIri(templates.flatten.toSet)
       })
     }).toMap
 
@@ -135,13 +142,15 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
     val inputs = star.sources.map(source => {
       val columns = (star.id +: star.objects.map(_._2)).zip(star.templatesIn(source))
 
-      columns.foldLeft[Plan](scan(star, source, terms, triples, transformations)) {
+      val scanned = scan(star, source, terms, triples, transformations)
+      columns.foldLeft[Plan](scanned) {
         case (input, (column, (node, iris))) if node.isURI => iris match {
           case Some(template) => Filter(input, IriRules.compareId(column, Comparison.Equal, template, node.getURI))
           case None => Filter(input, BooleanConstant(false))
         }
         case (input, (column, (node, _))) =>
           val value = if (node.isVariable) variableOf(node) else IriRules.constantOf(NodeValue.makeNode(node))
+          if (node.isLiteral) IriRules.checkNumber(s"an object of ${star.subject}", ValueKind.of(scanned, column), value)
           if (column == value) input else Filter(input, Comparison(column, Comparison.Equal, value))
       }
     })
@@ -171,7 +180,7 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
 
     def column(variable: Variable, node: Node, attribute: String, template: Option[IriTemplate], values: Seq[Transformation]): Column = {
       val term = terms.getOrElse(node, Plain)
-      val whole = if (term == WholeIri) template.toSeq.flatMap(template => {
+      val whole = if (term.isInstanceOf[WholeIri]) template.toSeq.flatMap(template => {
         IriRules.requireOneAttribute(template)
         Seq(Prefix(template.prefix)) ++ (if (template.suffix.isEmpty) Nil else Seq(Postfix(template.suffix)))
       }) else Nil

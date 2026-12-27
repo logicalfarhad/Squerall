@@ -136,6 +136,12 @@ class JenaComparisonTest {
     assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v < 9.5) }")
   }
 
+  @Test def comparesUntypedValuesWithNumbersAsNumbers(): Unit = {
+    Seq("?u > 5", "5.5 = ?u", "?u != 9 && ?u < 20", "!(?u < 9.5)", "?u >= ?v").foreach(condition =>
+      assertSame(s"SELECT ?l WHERE { ?p ex:label ?l ; ex:untyped ?u ; ex:value ?v . FILTER($condition) }"))
+    assertSame("SELECT ?l WHERE { ?p ex:label ?l ; ex:untyped 10 }")
+  }
+
   @Test def joinsOnlyTheSameIris(): Unit = {
     // Person 100 is not producer 100
     assertSame("SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n }")
@@ -160,6 +166,20 @@ class JenaComparisonTest {
     assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x != <${iri("Person", "100")}>) }")
     assertSame("SELECT ?l ?n WHERE { ?s a ex:Shop ; ex:label ?l ; ex:owner ?x ; ex:supplier ?m . ?x ex:name ?n . FILTER(?x != ?m) }")
     assertSame("SELECT ?n WHERE { ?o ex:owner ?x ; ex:supplier ?m . ?m a ex:Producer ; ex:name ?n . FILTER(?x = ?m) }")
+  }
+
+  @Test def filtersEncodedIris(): Unit = {
+    val encoded = iri("Person", "a%20b")
+    assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x = <$encoded>) }")
+    assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x != <$encoded>) }")
+    assertSame(s"SELECT ?n WHERE { ?x ex:name ?n . FILTER(?x != <http://elsewhere.org/1>) }")
+    assertSame(s"SELECT ?n WHERE { ?x a ex:Person ; ex:name ?n . FILTER(?x = <$encoded>) }")
+    assertSame(s"SELECT ?n WHERE { <$encoded> ex:name ?n }")
+  }
+
+  @Test def scalesIdsAsIntegers(): Unit = {
+    val scaled = "SELECT ?t ?p WHERE { ?r ex:title ?t ; ex:product ?p . ?p ex:label ?l . FILTER(?p = <" + iri("Product", "2") + ">) TRANSFORM(?r?p.l.scl(+1)) }"
+    assertEquals(Seq(Seq("Bad", "2"), Seq("Good", "2")), comparable(scaled, onSquerall(QueryPrefix + scaled, reduceIris = false)))
   }
 
   @Test def constantIris(): Unit = {
@@ -245,9 +265,6 @@ class JenaComparisonTest {
     assertKnownDifference("SELECT ?u WHERE { ?p ex:untyped ?u } ORDER BY ?u")(
       Seq("10"), Seq("20"), Seq("5.5"), Seq("9"))(
       Seq("5.5"), Seq("9"), Seq("10"), Seq("20"))
-    assertKnownDifference("SELECT ?u WHERE { ?p ex:untyped ?u . FILTER(?u > 5) }")(
-      Seq("10"), Seq("20"), Seq("9"))(
-      Seq("10"), Seq("20"), Seq("5.5"), Seq("9"))
   }
 
   @Test def leavesOutValuesThatDoNotFitTheirType(): Unit =
@@ -269,7 +286,7 @@ class JenaComparisonTest {
 
     assertEquals(Set("100", "101", "102"), returned("SELECT ?m WHERE { ?m a ex:Producer ; ex:name ?n }"))
     // IDs would not tell producers and people apart
-    assertEquals(Set(iri("Producer", "100"), iri("Producer", "101"), iri("Producer", "102"), iri("Person", "100"), iri("Person", "7")),
+    assertEquals(Set(iri("Producer", "100"), iri("Producer", "101"), iri("Producer", "102"), iri("Person", "100"), iri("Person", "7"), iri("Person", "a b")),
       returned("SELECT ?x WHERE { ?x ex:name ?n }"))
   }
 
@@ -322,7 +339,7 @@ object JenaComparisonTest {
     /** What the table means in RDF, where references are IRIs and numbers are typed */
     def addTo(model: Model): Unit =
       for (id +: values <- rows) {
-        val subject = model.createResource(iri(name, id)).addProperty(RDF.`type`, model.createResource(Namespace + name))
+        val subject = model.createResource(iri(name, id.replace(" ", "%20"))).addProperty(RDF.`type`, model.createResource(Namespace + name))
         for (((column, kind), value) <- columns.zip(values) if value.nonEmpty) {
           val node: RDFNode = kind match {
             case Text => model.createLiteral(value)
@@ -349,7 +366,7 @@ object JenaComparisonTest {
         Seq("3", "Crate", "20", "1", "10", "1", "20", "b", "FR", "", "100", "101", "100"),
         Seq("4", "Driller's", "9", "2.1", "", "large", "9", "a", "FR", "Sharp", "102", "102", "102"))),
     Table("Producer", Seq("name" -> Text), Seq(Seq("100", "Acme"), Seq("101", "Bosch"), Seq("102", "Cogs"))),
-    Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"))),
+    Table("Person", Seq("name" -> Text), Seq(Seq("100", "Ann"), Seq("7", "Bob"), Seq("a b", "Cid"))),
     Table("Review", Seq("title" -> Text, "product" -> Reference("Product")),
       Seq(Seq("1", "Good", "1"), Seq("2", "Bad", "1"), Seq("3", "Fine", "4"))),
     // Owners are people in one table, and producers in the other
@@ -365,7 +382,7 @@ object JenaComparisonTest {
   }
 
   /** IRIs are reduced to their ID, which is what Squerall returns unless it is ambiguous */
-  private def idOf(value: String): String = if (value.startsWith("http://ex.org/")) value.split("/").last else value
+  private def idOf(value: String): String = if (value.startsWith("http://ex.org/")) value.split("/").last.replace("%20", " ") else value
 
   private def show(node: RDFNode): String =
     if (node.isResource) idOf(node.asResource.getURI) else normalize(node.asLiteral.getLexicalForm)

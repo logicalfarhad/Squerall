@@ -9,9 +9,11 @@ import org.squerall.SupportedFragment.unsupported
  * Translates the conditions of FILTER and HAVING.
  *
  * @param variableOf name in the query of the variables of Jena
- * @param termOf     what the values of a variable stand for
+ * @param input      what the conditions apply to
  */
-private[plan] class ConditionBuilder(variableOf: Var => Variable, termOf: Variable => Term) extends Logging {
+private[plan] class ConditionBuilder(variableOf: Var => Variable, input: Plan) extends Logging {
+
+  import input.termOf
 
   def build(expr: JenaExpr): Expr = expr match {
     case and: E_LogicalAnd => And(build(and.getArg1), build(and.getArg2))
@@ -19,7 +21,7 @@ private[plan] class ConditionBuilder(variableOf: Var => Variable, termOf: Variab
     case not: E_LogicalNot => Not(build(not.getArg))
     case regex: E_Regex => operand(regex.getArg(1)) match {
       case variable: Variable if termOf(variable) != Plain => unsupported(s"regex on ?${variable.name}, whose values are IRIs")
-      case input => Like(input, regex.getArg(2).getConstant.getString)
+      case text => Like(text, regex.getArg(2).getConstant.getString)
     }
     case comparison: ExprFunction2 =>
       val operator = Comparison.operator(comparison.getOpName)
@@ -50,7 +52,7 @@ private[plan] class ConditionBuilder(variableOf: Var => Variable, termOf: Variab
       case variable: Variable => termOf(variable) match {
         case Plain => unsupported(s"comparing ?${variable.name} with <$iri>, as the mappings do not have an rr:template for all its values")
         case IriId(template) => IriRules.compareId(variable, operator, template, iri)
-        case WholeIri => Comparison(variable, operator, TextConstant(iri))
+        case WholeIri(templates) => IriRules.compareWhole(variable, operator, templates, iri)
       }
       case _ => unsupported(s"comparing <$iri> with something else than a variable")
     }
@@ -64,14 +66,16 @@ private[plan] class ConditionBuilder(variableOf: Var => Variable, termOf: Variab
         Comparison(one, operator, other)
       case (IriId(template), IriId(otherTemplate)) =>
         checkIriOperator(operator)
-        if (template == otherTemplate) Comparison(one, operator, other)
-        else BooleanConstant(operator == Comparison.NotEqual)
+        if (template == otherTemplate) {
+          IriRules.requireOneAttribute(template)
+          Comparison(one, operator, other)
+        } else BooleanConstant(operator == Comparison.NotEqual)
       case (oneTerm, otherTerm) =>
         checkIriOperator(operator)
         Comparison(wholeIri(one, oneTerm), operator, wholeIri(other, otherTerm))
     }
-    case (variable: Variable, constant) => checkPlain(variable, constant); Comparison(left, operator, right)
-    case (constant, variable: Variable) => checkPlain(variable, constant); Comparison(left, operator, right)
+    case (variable: Variable, constant) => checkConstant(variable, constant); Comparison(left, operator, right)
+    case (constant, variable: Variable) => checkConstant(variable, constant); Comparison(left, operator, right)
     case _ => Comparison(left, operator, right)
   }
 
@@ -80,10 +84,10 @@ private[plan] class ConditionBuilder(variableOf: Var => Variable, termOf: Variab
     case _ => variable
   }
 
-  /** It would be a mistake, as IRIs are different from any other value */
-  private def checkPlain(variable: Variable, constant: Expr): Unit = termOf(variable) match {
-    case Plain =>
+  /** It would be a mistake, as IRIs and numbers are different from any other value */
+  private def checkConstant(variable: Variable, constant: Expr): Unit = termOf(variable) match {
+    case Plain => IriRules.checkNumber(s"?${variable.name}", ValueKind.of(input, variable), constant)
     case IriId(template) => IriRules.rejectPlain(s"?${variable.name}", constant, Some(template))
-    case WholeIri => IriRules.rejectPlain(s"?${variable.name}", constant, None)
+    case _: WholeIri => IriRules.rejectPlain(s"?${variable.name}", constant, None)
   }
 }

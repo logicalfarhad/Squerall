@@ -47,11 +47,11 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
       case Patterns(triples) => patterns.plan(triples.distinct, transformations)
       case filter: OpFilter =>
         filter.getExprs.getList.asScala.foldLeft(plan(filter.getSubOp))((input, expr) =>
-          Filter(input, new ConditionBuilder(variableOf, input.termOf).build(expr)))
+          Filter(input, new ConditionBuilder(variableOf, input).build(expr)))
       case _: OpExtend | _: OpGroup => aggregate(op)
       case order: OpOrder => Sort(plan(order.getSubOp), order.getConditions.asScala.map(sortKeyOf(_, variableOf)))
       case project: OpProject => Project(plan(project.getSubOp), project.getVars.asScala.map(variableOf))
-      case distinct: OpDistinct => plan(distinct.getSubOp) match {
+      case distinct: OpDistinct => comparable(plan(distinct.getSubOp))(_.variables) match {
         // Removing duplicates does not keep the order, so sort after it. SupportedFragment makes sure that the sorted
         // variables are selected, so they are still there
         case Project(Sort(input, keys), variables) => Sort(Distinct(Project(input, variables)), keys)
@@ -73,11 +73,21 @@ class PlanBuilder(findSources: (String, collection.Set[(String, String)]) => Seq
         // Not selected, only used by HAVING or ORDER BY
         val unnamed = aggregators.filterNot(aggregator => aliases.contains(aggregator.getVar))
           .map(aggregator => aggregateColumn(Variable(aggregator.getVar.getName), aggregator))
-        Aggregate(plan(group.getSubOp), group.getGroupVars.getVars.asScala.map(variableOf), named ++ unnamed)
+        val by = group.getGroupVars.getVars.asScala.map(variableOf)
+        Aggregate(comparable(plan(group.getSubOp))(_ => by), by, named ++ unnamed)
       case other => unsupported(s"expressions over ${other.getName}")
     }
 
     plan(op)
+  }
+
+  /** Makes sure that duplicates of some variables can be found */
+  private def comparable(plan: Plan)(variables: Plan => Seq[Variable]): Plan = {
+    variables(plan).map(plan.termOf).foreach {
+      case IriId(template) => IriRules.requireOneAttribute(template)
+      case _ =>
+    }
+    plan
   }
 
   private def extensionsOf(extend: OpExtend): List[(Variable, JenaExpr)] = {

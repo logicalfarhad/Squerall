@@ -118,6 +118,7 @@ Strict rules only apply where the mappings give enough information:
 Mappings opt in by giving an object its own `rr:template`, e.g. `http://example.com/Producer/{producer}`. The evaluation mappings now have one template per class. The filters of Q7, Q8 and Q10 changed, as they compared `?product` with a number.
 
 - **Sources that cannot match are not read.** Joining `?m` with the producers of products leaves people out, even if they also have the predicates of `?m`.
+- **IRIs of several attributes are not compared.** Only the last attribute is read, so queries that need to compare them are rejected.
 - **Whole IRIs are only built when needed**, that is, when the IRIs of a variable follow several templates. Results then have whole IRIs too, and IDs otherwise.
 - **Comparing an IRI with a number or a text is rejected.** It would never match, so the error gives the IRI to use instead.
 

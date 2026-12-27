@@ -18,18 +18,38 @@ private[plan] object IriRules {
     }
   }
 
+  /** The IRI is encoded, but those of the values are not */
+  def compareWhole(variable: Variable, operator: Comparison.Operator, templates: Set[IriTemplate], iri: String): Expr = {
+    val decoded = templates.flatMap(template => template.idIn(iri).map(id => template.prefix + id + template.suffix)).toSeq.sorted
+    val comparisons = decoded.map(text => Comparison(variable, operator, TextConstant(text)): Expr)
+    comparisons.reduceOption((left, right) => if (operator == Comparison.NotEqual) And(left, right) else Or(left, right))
+      .getOrElse(BooleanConstant(operator == Comparison.NotEqual))
+  }
+
+  /** Only the last attribute of a template is read, which is not enough to tell its IRIs apart */
   def requireOneAttribute(template: IriTemplate): Unit =
-    if (template.hasOtherAttributes) unsupported(s"comparing whole IRIs of the rr:template $template, which has several attributes")
+    if (template.hasOtherAttributes) unsupported(s"comparing IRIs of the rr:template $template, which has several attributes")
 
   def rejectPlain(what: String, constant: Expr, template: Option[IriTemplate]): Nothing = {
-    val value = constant match {
-      case TextConstant(text) => text
-      case NumberConstant(number) => number.toString
-      case BooleanConstant(boolean) => boolean.toString
-      case other => other.toString
-    }
+    val value = textOf(constant)
     unsupported(s"comparing $what with $value, as the mappings make IRIs of it" +
       template.fold("")(template => s". Use <${template.prefix}$value${template.suffix}> instead"))
+  }
+
+  /** Numbers are never equal to other values, but the engines would convert one of them */
+  def checkNumber(what: String, kinds: Set[ValueKind], constant: Expr): Unit = constant match {
+    case _: TextConstant | _: BooleanConstant if kinds == Set(ValueKind.Number) =>
+      val value = textOf(constant)
+      unsupported(s"""comparing $what with "$value", as its values are numbers""" +
+        (if (Try(BigDecimal(value)).isSuccess) s". Use $value without quotes instead" else ""))
+    case _ =>
+  }
+
+  private def textOf(constant: Expr): String = constant match {
+    case TextConstant(text) => text
+    case NumberConstant(number) => number.toString
+    case BooleanConstant(boolean) => boolean.toString
+    case other => other.toString
   }
 
   def constantOf(value: NodeValue): Expr =

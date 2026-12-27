@@ -45,8 +45,8 @@ case object Plain extends Term
 /** IDs of IRIs that all follow the same template, so comparing IDs is enough */
 case class IriId(template: IriTemplate) extends Term
 
-/** Whole IRIs, for variables whose IRIs follow several templates */
-case object WholeIri extends Term
+/** Whole IRIs, for variables whose IRIs follow several templates. The IDs in them are not encoded */
+case class WholeIri(templates: Set[IriTemplate]) extends Term
 
 case class Filter(input: Plan, condition: Expr) extends Plan {
   override def variables: Seq[Variable] = input.variables

@@ -32,13 +32,13 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
       case Scan(source, columns) =>
         def attribute(column: Column): String = s"t.${dialect.name(column.attribute)}"
 
-        val values = columns.map(column => column.variable -> transform(attribute(column), column.transformations))
+        val values = columns.map(column => column.variable -> transform(attribute(column), source, column.transformations))
         Select(s"${table(source)} AS t", values, where =
           (values.map { case (_, sql) => s"$sql IS NOT NULL" } ++ columns.flatMap(column => dialect.presenceCondition(attribute(column), source))).distinct)
 
       case Filter(input, condition) =>
         val select = plain(input)
-        select.copy(where = select.where :+ expression(condition, select, isText(input, _)))
+        select.copy(where = select.where :+ expression(condition, select, ValueKind.of(input, _)))
 
       case join@Join(left, right) =>
         val conditions = join.on.map(variable => compare(Comparison.Equal,
@@ -114,26 +114,44 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
         clause("LIMIT", select.limit.map(_.toString).toSeq, "")).mkString("\n")
     }
 
-    private def expression(expr: Expr, select: Select, isText: Variable => Boolean): String = expr match {
+    private def expression(expr: Expr, select: Select, kindsOf: Variable => Set[ValueKind]): String = expr match {
       case variable: Variable => select.expressionOf(variable)
       case TextConstant(value) => dialect.text(value)
       case NumberConstant(value) => value.toString
       case BooleanConstant(value) => value.toString
       case AsText(input, prefix, suffix) =>
         val sql = select.expressionOf(input)
-        val text = if (isText(input)) sql else dialect.asText(sql)
+        val text = if (kindsOf(input)(ValueKind.Text)) sql else dialect.asText(sql)
         if (prefix.isEmpty && suffix.isEmpty) text else s"CONCAT(${dialect.text(prefix)}, $text, ${dialect.text(suffix)})"
+      case Comparison(left, operator, right) if isNumber(left, kindsOf) && mayBeText(right, kindsOf) =>
+        s"${expression(left, select, kindsOf)} ${operator.symbol} ${asNumber(expression(right, select, kindsOf))}"
+      case Comparison(left, operator, right) if mayBeText(left, kindsOf) && isNumber(right, kindsOf) =>
+        s"${asNumber(expression(left, select, kindsOf))} ${operator.symbol} ${expression(right, select, kindsOf)}"
       case Comparison(left: Variable, operator, right: Variable) =>
-        compare(operator, select.expressionOf(left), isText(left), select.expressionOf(right), isText(right))
+        compare(operator, select.expressionOf(left), kindsOf(left)(ValueKind.Text), select.expressionOf(right), kindsOf(right)(ValueKind.Text))
       case Comparison(left, operator, right) =>
-        s"${expression(left, select, isText)} ${operator.symbol} ${expression(right, select, isText)}"
-      case Like(input, pattern) => s"${expression(input, select, isText)} LIKE ${dialect.text(pattern)}"
+        s"${expression(left, select, kindsOf)} ${operator.symbol} ${expression(right, select, kindsOf)}"
+      case Like(input, pattern) => s"${expression(input, select, kindsOf)} LIKE ${dialect.text(pattern)}"
       // SQL and SPARQL agree on missing values: conditions on them are neither true nor false
-      case And(left, right) => s"(${expression(left, select, isText)} AND ${expression(right, select, isText)})"
-      case Or(left, right) => s"(${expression(left, select, isText)} OR ${expression(right, select, isText)})"
-      case Not(input) => s"NOT (${expression(input, select, isText)})"
+      case And(left, right) => s"(${expression(left, select, kindsOf)} AND ${expression(right, select, kindsOf)})"
+      case Or(left, right) => s"(${expression(left, select, kindsOf)} OR ${expression(right, select, kindsOf)})"
+      case Not(input) => s"NOT (${expression(input, select, kindsOf)})"
     }
   }
+
+  private def isNumber(expr: Expr, kindsOf: Variable => Set[ValueKind]): Boolean = expr match {
+    case _: NumberConstant => true
+    case variable: Variable => kindsOf(variable) == Set(ValueKind.Number)
+    case _ => false
+  }
+
+  private def mayBeText(expr: Expr, kindsOf: Variable => Set[ValueKind]): Boolean = expr match {
+    case variable: Variable => kindsOf(variable).exists(kind => kind == ValueKind.Text || kind == ValueKind.PossiblyText)
+    case _ => false
+  }
+
+  /** Engines do not agree on comparing text with numbers: Presto refuses to, and Spark may drop the decimals */
+  private def asNumber(sql: String): String = s"TRY_CAST($sql AS DOUBLE)"
 
   private def compare(operator: Comparison.Operator, left: String, isLeftText: Boolean, right: String, isRightText: Boolean): String = {
     def side(sql: String, isText: Boolean, isOtherText: Boolean) = if (isOtherText && !isText) dialect.asText(sql) else sql
@@ -142,13 +160,16 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
   }
 
   /** Each transformation wraps the expression resulting from the previous ones */
-  private def transform(column: String, transformations: Seq[Transformation]): String =
+  private def transform(column: String, source: DataSource, transformations: Seq[Transformation]): String =
     transformations.indices.foldLeft(column)((sql, i) => {
-      lazy val text = if (becomesText(transformations.take(i))) sql else dialect.asText(sql)
+      val kind = ValueKind.of(source, transformations.take(i))
+      lazy val text = if (kind == ValueKind.Text) sql else dialect.asText(sql)
       transformations(i) match {
         case ToInt => s"CAST($sql AS INTEGER)"
         case ToNumber(numberType) => s"TRY_CAST($sql AS ${numberType.sql})"
-        case Scale(operator, operand) => s"($sql $operator $operand)"
+        case Scale(operator, operand) =>
+          val number = if (kind == ValueKind.Text || kind == ValueKind.PossiblyText) s"TRY_CAST($sql AS BIGINT)" else sql
+          s"($number $operator $operand)"
         case Skip(value) => s"NULLIF($text, ${dialect.text(value)})" // NULL never joins
         case Substitute(value, replacement) =>
           s"CASE WHEN $text = ${dialect.text(value)} THEN ${dialect.text(replacement)} ELSE $text END"
@@ -196,24 +217,6 @@ object SqlWriter {
     (plan.variables ++ inputs.flatMap(allVariables)).distinct
   }
 
-  /** Whether transformations turn values of any type into text */
-  private def becomesText(transformations: Seq[Transformation]): Boolean =
-    transformations.foldLeft(false)((isText, transformation) => transformation match {
-      case ToInt | _: ToNumber => false
-      case _: Scale => isText
-      case _ => true
-    })
-
   /** Whether the values of a variable became text. The type that they have in the source is unknown */
-  private def isText(plan: Plan, variable: Variable): Boolean = plan match {
-    case Scan(_, columns) => columns.find(_.variable == variable).exists(column => becomesText(column.transformations))
-    case Filter(input, _) => isText(input, variable)
-    case Join(left, right) => isText(if (left.variables.contains(variable)) left else right, variable)
-    case Union(inputs) => inputs.exists(isText(_, variable))
-    case Aggregate(input, by, _) => by.contains(variable) && isText(input, variable)
-    case Project(input, _) => isText(input, variable)
-    case Distinct(input) => isText(input, variable)
-    case Sort(input, _) => isText(input, variable)
-    case Limit(input, _) => isText(input, variable)
-  }
+  private def isText(plan: Plan, variable: Variable): Boolean = ValueKind.of(plan, variable)(ValueKind.Text)
 }

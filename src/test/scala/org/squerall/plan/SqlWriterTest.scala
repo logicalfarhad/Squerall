@@ -166,4 +166,26 @@ class SqlWriterTest {
         |WHERE t."id" IS NOT NULL) AS t""",
       Union(Seq(transformed("product", Postfix("x")), transformed("offer"))), PrestoDialect)
   }
+
+  private def csv(name: String, transformations: Transformation*): Scan = {
+    val scan = transformed(name, transformations: _*)
+    scan.copy(source = scan.source.copy(sourceType = "csv"))
+  }
+
+  @Test def readsTextAsNumbersToCompareIt(): Unit = {
+    def where(plan: Plan, dialect: Dialect): String = new SqlWriter(dialect, _.path)
+      .write(Filter(plan, Comparison(v("p"), Comparison.Greater, NumberConstant(5)))).split(" AND ").last
+
+    assertEquals("TRY_CAST(t.\"id\" AS DOUBLE) > 5", where(csv("product"), PrestoDialect))
+    assertEquals("TRY_CAST(t.`id` AS DOUBLE) > 5", where(csv("product"), SparkDialect))
+    assertEquals("TRY_CAST(t.\"id\" AS BIGINT) > 5", where(csv("product", ToNumber(NumberType.Integer)), PrestoDialect))
+    assertEquals("t.\"id\" > 5", where(transformed("product"), PrestoDialect)) // The source has the type
+  }
+
+  @Test def scalesTextAsIntegers(): Unit =
+    assertSql(
+      """SELECT CONCAT('x', CAST((TRY_CAST(t."id" AS BIGINT) + 1) AS VARCHAR)) AS "p"
+        |FROM product AS t
+        |WHERE CONCAT('x', CAST((TRY_CAST(t."id" AS BIGINT) + 1) AS VARCHAR)) IS NOT NULL AND CAST(t."id" AS VARCHAR) != ''""",
+      csv("product", Scale('+', 1), Prefix("x")), PrestoDialect)
 }

@@ -184,7 +184,7 @@ class PlanBuilderTest {
     val sources = Seq(withIris(Producer, "Producer"), withIris(source("person", Seq("name")), "Person"))
     assertEquals(
       Project(Union(sources.map(source => Scan(source, Seq(
-        Column(v("m"), "id", Seq(Prefix(source.idTemplate.get.prefix)), WholeIri), Column(v("n"), "name"))))), Seq(v("m"))),
+        Column(v("m"), "id", Seq(Prefix(source.idTemplate.get.prefix)), WholeIri(sources.flatMap(_.idTemplate).toSet)), Column(v("n"), "name"))))), Seq(v("m"))),
       build("SELECT ?m WHERE { ?m ex:name ?n }", sources))
   }
 
@@ -210,6 +210,32 @@ class PlanBuilderTest {
     assertRejected(s"$Joined TRANSFORM(?m?p.l.toInt) }", "the query has none")
     assertRejected(s"$Joined TRANSFORM(?p?m.l.toInt && ?p?m.l.scl(+1)) }", "Several transformations")
     assertRejected("SELECT ?n WHERE { ?p ex:producer ?m ; ex:altProducer ?m . ?m ex:name ?n TRANSFORM(?p?m.l.toInt) }", "several predicates")
+  }
+
+  @Test def rejectsComparingNumbersWithText(): Unit = {
+    val typed = Seq(Product.copy(types = Map(s"<${Namespace}value>" -> NumberType.Integer)))
+    Seq("SELECT ?l WHERE { ?p ex:label ?l ; ex:value \"10\" }",
+      "SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(?v < \"9\") }",
+      "SELECT ?l WHERE { ?p ex:label ?l ; ex:value ?v . FILTER(true = ?v) }",
+      "SELECT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l HAVING (?c > \"9\")",
+      "SELECT ?l (MAX(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l HAVING (?c > \"9\")")
+      .foreach(assertRejectedBy(typed, _, "are numbers"))
+    build("SELECT ?l WHERE { ?p ex:label ?l ; ex:value \"10\" }") // Not declared as a number
+  }
+
+  @Test def rejectsComparingIdsMadeOfSeveralAttributes(): Unit = {
+    val template = IriTemplate("http://ex.org/{}/", "")
+    val sources = Seq(Product.copy(idTemplate = Some(IriTemplate("http://ex.org/Product/", "")), templates = Map(s"<${Namespace}producer>" -> template,
+      s"<${Namespace}altProducer>" -> template)), Producer.copy(idTemplate = Some(template)))
+    Seq("SELECT ?n WHERE { ?p ex:producer ?m . ?m ex:name ?n }",
+      "SELECT ?m WHERE { ?p ex:producer ?m ; ex:altProducer ?m . ?m ex:name ?n }",
+      "SELECT ?m WHERE { ?p ex:producer ?m ; ex:altProducer ?a . FILTER(?m = ?a) }",
+      "SELECT DISTINCT ?m WHERE { ?p ex:producer ?m }",
+      "SELECT ?m (COUNT(?p) AS ?c) WHERE { ?p ex:producer ?m } GROUP BY ?m")
+      .foreach(assertRejectedBy(sources, _, "several attributes"))
+    // Mapped as a plain value on one side
+    assertRejectedBy(Seq(Product, sources.last), "SELECT ?n WHERE { ?p ex:producer ?m . ?m ex:name ?n }", "several attributes")
+    build("SELECT ?m ?n WHERE { ?m ex:name ?n } ORDER BY ?n", sources)
   }
 
   @Test def translatesTheEvaluationQueries(): Unit = {
