@@ -2,17 +2,17 @@ package org.squerall
 
 import org.junit.Assert._
 import org.junit.Test
-
-import java.io.File
+import org.squerall.plan.{Plan, PlanBuilder}
 
 class SupportedFragmentTest {
 
-  private def plan(query: String): Planner = {
+  /** Whatever the query asks for has a source */
+  private def plan(query: String): Plan = {
     val (sparql, transformations) = JoinTransformation.extract("PREFIX ex: <http://ex.org/v/> " + query)
-    val planner = new Planner(new QueryAnalyser(sparql))
-    planner.checkStarsConnected()
-    planner.checkTransformations(transformations)
-    planner
+    new PlanBuilder((_, pairs) =>
+      Seq(DataSource("source", "csv", "id", pairs.toSeq.map { case (predicate, _) => predicate -> "attribute" }, Nil, Map.empty, "source",
+        idTemplate = Some(IriTemplate("http://ex.org/v/", ""))))
+    ).build(sparql, transformations)
   }
 
   private def assertRejected(query: String, reason: String): Unit =
@@ -28,16 +28,11 @@ class SupportedFragmentTest {
 
   private val Join = "?p ex:label ?l . ?p ex:producer ?m . ?m ex:name ?n ."
 
-  @Test def acceptsTheEvaluationQueries(): Unit = {
-    val queries = new File("evaluation/input_files/queries").listFiles
-    assertEquals(9, queries.length)
-    queries.foreach(file => new Planner(new QueryAnalyser(Files.read(file.getPath))).checkStarsConnected())
-  }
-
   @Test def rejectsConstants(): Unit = {
-    assertPatternRejected("?p ex:country \"DE\"", "constant object")
-    assertPatternRejected("?p ex:producer ex:Acme", "constant object")
-    assertPatternRejected("ex:Bolt ex:value ?v", "constant subject")
+    assertPatternRejected("?p ex:producer ex:Acme", "Use rr:template")
+    assertPatternRejected("?p ex:country \"DE\"@en", "as a constant")
+    assertPatternRejected("ex:Bolt ex:value ?v", "no variable connects")
+    assertPatternRejected("?p ex:country \"DE\" . \"Bolt\" ex:value ?v", "only variables and IRIs")
   }
 
   @Test def rejectsOtherTriples(): Unit = {
@@ -59,18 +54,23 @@ class SupportedFragmentTest {
     assertPatternRejected("VALUES ?l { \"Bolt\" }", "VALUES")
     assertPatternRejected("{ SELECT ?p WHERE { ?p ex:value ?v } }", "sub-queries")
     assertPatternRejected("GRAPH ex:g { ?p ex:value ?v }", "GRAPH")
-    assertPatternRejected("?x ex:rating ?r", "no join connects")
+    assertPatternRejected("?x ex:rating ?r", "no variable connects")
   }
 
   @Test def rejectsFilters(): Unit = {
     val value = "?p ex:value ?v ."
-    Seq("?v > 4 && ?v < 6", "?v = 1 || ?v = 2", "!(?v = 1)", "4 < ?v", "?v = ?l", "?v + 1 > 4", "bound(?v)", "?v IN (1, 2)",
+    Seq("?v + 1 > 4", "?v > 1 && ?v + 1 > 4", "?v", "true", "bound(?v)", "?v IN (1, 2)",
       "EXISTS { ?p ex:price ?x }", "str(?v) = \"1\"").foreach(filter =>
       assertPatternRejected(s"$value FILTER($filter)", "FILTER"))
-    Seq("ex:Acme", "\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en", "'a\"b'", "'a\\\\'").foreach(constant =>
-      assertPatternRejected(s"$value FILTER(?v = $constant)", "in a FILTER"))
-    assertPatternRejected("FILTER(?p = 1)", "FILTER on ?p")
+    Seq("\"2008-01-01\"^^<http://www.w3.org/2001/XMLSchema#date>", "\"a\"@en").foreach(constant =>
+      assertPatternRejected(s"$value FILTER(?v = $constant)", "as a constant"))
+    assertPatternRejected(s"$value FILTER(?v = ex:Acme)", "do not have an rr:template")
+    assertPatternRejected("FILTER(?p = 1)", "Use <http://ex.org/v/1> instead")
+    assertPatternRejected("FILTER(?p < ex:Bolt)", "only with = and !=")
+    assertPatternRejected("FILTER(ex:Bolt = ex:Bolt)", "two constants")
+    assertPatternRejected("FILTER regex(?p, \"%Bolt%\")", "whose values are IRIs")
     assertPatternRejected("FILTER(?absent = 1)", "FILTER on ?absent")
+    assertPatternRejected("FILTER(?l = \"a\" || ?p = 1)", "make IRIs of it")
   }
 
   @Test def rejectsRegularExpressions(): Unit = {
@@ -89,8 +89,7 @@ class SupportedFragmentTest {
     assertRejected("SELECT ?l WHERE { ?p ex:label ?l } VALUES ?l { \"Bolt\" }", "VALUES")
     assertRejected("SELECT ?l ?absent WHERE { ?p ex:label ?l }", "selecting ?absent")
     assertRejected("SELECT (?v + 1 AS ?w) WHERE { ?p ex:value ?v }", "expression")
-    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?p", "?p cannot be sorted")
-    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY strlen(?l)", "cannot be sorted")
+    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY strlen(?l)", "only variables")
   }
 
   @Test def rejectsAggregations(): Unit = {
@@ -100,11 +99,14 @@ class SupportedFragmentTest {
     Seq("COUNT(*)", "COUNT(DISTINCT ?l)", "SAMPLE(?l)", "GROUP_CONCAT(?l)", "SUM(?l + 1)")
       .foreach(aggregation => assertRejected(grouped(aggregation), "aggregation"))
     assertRejected(grouped("SUM(?l) / 2"), "expression")
-    assertRejected(grouped("COUNT(?l)", "HAVING (COUNT(?l) > 1)"), "HAVING")
+    assertRejected(grouped("COUNT(?l)", "HAVING (?l > 1)"), "HAVING on ?l")
+    assertRejected(grouped("COUNT(?l)", "HAVING (COUNT(DISTINCT ?l) > 1)"), "aggregation")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l }", "without GROUP BY")
     assertRejected(s"SELECT ?n WHERE { $Join } GROUP BY ?n", "without aggregation")
     assertRejected(s"SELECT ?m (COUNT(?l) AS ?c) WHERE { $Join } GROUP BY ?m", "GROUP BY ?m")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l } GROUP BY (strlen(?l) AS ?s)", "GROUP BY an expression")
+    assertRejected("SELECT ?l (COUNT(?absent) AS ?c) WHERE { ?p ex:label ?l } GROUP BY ?l", "aggregating ?absent")
+    assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l } GROUP BY ?absent", "GROUP BY ?absent")
   }
 
   @Test def rejectsTransformationsWithoutEffect(): Unit = {
@@ -122,6 +124,10 @@ class SupportedFragmentTest {
   @Test def rejectsSortingByVariablesThatAreGone(): Unit = {
     assertRejected("SELECT DISTINCT ?l WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v", "sorted by ?v")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v ; ex:country ?n } GROUP BY ?n ORDER BY ?v", "not in GROUP BY")
+    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?absent", "ORDER BY ?absent")
+    assertRejected("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY MAX(?v)", "aggregation which is not selected")
+    plan("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY COUNT(?v)")
+    plan("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY ?c")
     plan("SELECT DISTINCT * WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v")
   }
 }

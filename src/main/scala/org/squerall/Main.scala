@@ -6,18 +6,20 @@ object Main {
     "<reorder joins: r|n, currently ignored> <engine: s|p> [output directory, Spark only]"
 
   def main(args: Array[String]): Unit = args match {
-    case Array(queryFile, mappingsFile, configFile, executorUri, _, engine, rest@_*) if engine == "s" || engine == "p" =>
-      // Without an output directory, results are only printed
-      val run =
-        if (engine == "s") new Run(new SparkExecutor(executorUri, rest.headOption))
-        else new Run(new PrestoExecutor(executorUri))
-
-      try run.application(queryFile, mappingsFile, configFile)
-      catch {
-        case e: SquerallException => fail(s"ERROR: ${e.getMessage}")
-      }
+    case Array(queryFile, mappingsFile, configFile, engineUri, _, "s") =>
+      answer(new SparkEngine(engineUri, outputPath = None), queryFile, mappingsFile, configFile)
+    case Array(queryFile, mappingsFile, configFile, engineUri, _, "s", outputPath) =>
+      answer(new SparkEngine(engineUri, Some(outputPath)), queryFile, mappingsFile, configFile)
+    case Array(queryFile, mappingsFile, configFile, engineUri, _, "p") =>
+      answer(new PrestoEngine(engineUri), queryFile, mappingsFile, configFile)
     case _ => fail(Usage)
   }
+
+  private def answer(engine: Engine, queryFile: String, mappingsFile: String, configFile: String): Unit =
+    try new QueryRunner(engine).run(queryFile, mappingsFile, configFile)
+    catch {
+      case e: SquerallException => fail(s"ERROR: ${e.getMessage}")
+    }
 
   private def fail(message: String): Unit = {
     System.err.println(message)

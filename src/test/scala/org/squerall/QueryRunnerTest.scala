@@ -9,7 +9,7 @@ import scala.annotation.meta.getter
 import scala.io.Source
 
 /** Runs whole queries on Spark, over CSV files */
-class RunTest {
+class QueryRunnerTest {
 
   @(Rule@getter) val folder = new TemporaryFolder
 
@@ -46,8 +46,8 @@ class RunTest {
     val config = write("config", sources.mkString("""{"sources": [""", ",", "]}"))
     val output = folder.getRoot.toPath.resolve("output")
 
-    new Run(new SparkExecutor("local[1]", Some(output.toString)))
-      .application(write("query", "PREFIX ex: <http://ex.org/v/> " + query), mappings, config)
+    new QueryRunner(new SparkEngine("local[1]", Some(output.toString)))
+      .run(write("query", "PREFIX ex: <http://ex.org/v/> " + query), mappings, config)
 
     output.toFile.listFiles.filter(_.getName.startsWith("part-")).toSeq.flatMap(file => {
       val source = Source.fromFile(file)
@@ -85,6 +85,20 @@ class RunTest {
     assertResults("SELECT ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n . FILTER(?l = \"Bolt\") TRANSFORM(?p?m.l.toInt.scl(+1)) }",
       Seq("Bosch"))
 
+  @Test def transformsInEveryWay(): Unit = {
+    def assertJoined(transformations: String, expected: (String, String)*): Unit = assertResults(
+      s"SELECT ?l ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m ex:name ?n TRANSFORM($transformations) } ORDER BY ?l",
+      expected.map { case (label, name) => Seq(label, name) }: _*)
+
+    val all = Seq("Anvil" -> "Bosch", "Bolt" -> "Acme", "Crate (big)" -> "Acme", "Driller's" -> "Cogs")
+    assertJoined("?p?m.l.skp(10)", "Anvil" -> "Bosch", "Driller's" -> "Cogs")
+    assertJoined("?p?m.l.substit(10,12)", "Anvil" -> "Bosch", "Bolt" -> "Cogs", "Crate (big)" -> "Cogs", "Driller's" -> "Cogs")
+    assertJoined("?p?m.l.replc(0,2)", "Anvil" -> "Bosch", "Bolt" -> "Cogs", "Crate (big)" -> "Cogs", "Driller's" -> "Cogs")
+    assertJoined("?p?m.l.prefix(it's) && ?p?m.r.prefix(it's)", all: _*)
+    assertJoined("?p?m.l.postfix(x) && ?p?m.r.postfix(x)", all: _*)
+    assertJoined("?p?m.r.scl(-1)", "Anvil" -> "Cogs", "Bolt" -> "Bosch", "Crate (big)" -> "Bosch")
+  }
+
   @Test def limits(): Unit = {
     assertResults("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?l LIMIT 1", Seq("Anvil"))
     assertResults("SELECT ?l WHERE { ?p ex:label ?l } LIMIT 0")
@@ -119,10 +133,10 @@ class RunTest {
 
   @Test def rejectsBeforeReadingAnyData(): Unit =
     try {
-      new Run(new SparkExecutor("local[1]", None)).application(
-        write("query", "SELECT ?l WHERE { ?p <http://ex.org/v/label> ?l, \"Bolt\" }"), "absent", "absent")
+      new QueryRunner(new SparkEngine("local[1]", None)).run(
+        write("query", "SELECT ?l WHERE { ?p <http://ex.org/v/label> ?l } OFFSET 1"), "absent", "absent")
       fail("Should have been rejected")
     } catch {
-      case e: SquerallException => assertTrue(e.getMessage, e.getMessage.contains("constant object"))
+      case e: SquerallException => assertTrue(e.getMessage, e.getMessage.contains("OFFSET"))
     }
 }

@@ -1,10 +1,11 @@
 package org.squerall
 
+import com.fasterxml.jackson.core.JsonProcessingException
 import org.apache.jena.query.{QueryExecutionFactory, QueryFactory, QuerySolution, QuerySolutionMap}
-import org.apache.jena.rdf.model.{Model, Resource}
-import org.apache.jena.riot.RDFDataMgr
+import org.apache.jena.rdf.model.{Model, ModelFactory, Resource}
+import org.apache.jena.riot.{Lang, RDFParser, RiotException, RiotNotFoundException}
 import org.squerall.Naming._
-import play.api.libs.json.{Json, Reads}
+import play.api.libs.json.{JsResultException, Json, Reads}
 
 import scala.collection.JavaConverters._
 
@@ -17,16 +18,39 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
 
   import Mapper._
 
-  private lazy val mappings: Model = RDFDataMgr.loadModel(mappingsFile)
+  /** In Turtle, unless the extension of the file says otherwise */
+  private lazy val mappings: Model = {
+    val model = ModelFactory.createDefaultModel()
+    try RDFParser.source(mappingsFile).lang(Lang.TURTLE).parse(model)
+    catch {
+      case _: RiotNotFoundException => throw new SquerallException(s"The mappings file '$mappingsFile' does not exist")
+      case e: RiotException => throw new SquerallException(s"The mappings file '$mappingsFile' is not valid: ${e.getMessage}", e)
+    }
+    model
+  }
 
   private lazy val configBySource: Map[String, SourceConfig] =
-    (Json.parse(Files.read(configFile)) \ "sources").as[Seq[SourceConfig]].map(config => config.source -> config).toMap
+    try {
+      val sources = (Json.parse(Files.read(configFile, "config")) \ "sources").as[Seq[SourceConfig]]
+      sources.map(config => config.source -> config).toMap
+    } catch {
+      case e: JsonProcessingException =>
+        throw new SquerallException(s"The config file '$configFile' is not valid JSON: ${e.getOriginalMessage}", e)
+      case e: JsResultException =>
+        val problems = e.errors.map { case (path, errors) => s"$path ${errors.map(_.message).mkString(", ")}".trim }
+        throw new SquerallException(s"The config file '$configFile' has missing or invalid values: ${problems.mkString(", ")}", e)
+    }
 
-  /** Sources having all the predicates of the star, and its class if there is any */
-  def findDataSources(star: String, predicatesObjects: collection.Set[(String, String)]): Seq[DataSource] = {
-    logger.info(s"Looking for data sources relevant to $star, having: $predicatesObjects")
+  /**
+   * Sources having all the predicates of a star, and its class if there is any.
+   *
+   * @param subject variable or IRI, only to log it
+   * @param pairs   predicates with their objects, as the query writes them
+   */
+  def findSources(subject: String, pairs: collection.Set[(String, String)]): Seq[DataSource] = {
+    logger.info(s"Looking for data sources relevant to $subject, having: $pairs")
 
-    val (types, others) = predicatesObjects.toSeq.partition(_._1 == RdfType)
+    val (types, others) = pairs.toSeq.partition(_._1 == RdfType)
     val predicates = others.map(_._1).distinct
 
     val classPatterns = types.map { case (_, cls) => s"?mp rr:subjectMap ?sm . ?sm rr:class $cls ." }
@@ -52,36 +76,51 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
         throw new SquerallException(s"The mappings use the source '$path', which is missing in $configFile"))
       val mapped = predicates.map(predicate => mappingOf(mapping, path, predicate))
 
-      DataSource(path, sourceType, idAttributeOf(mapping, path), mapped.map(_._1),
-        mapped.flatMap(_._2) ++ subjectFunctions(mapping, path), config.options, config.entity)
+      val (idAttribute, idTemplate) = parseTemplate(subjectTemplateOf(mapping, path))
+
+      DataSource(path, sourceType, idAttribute, mapped.map(p => p.predicate -> p.attribute),
+        mapped.flatMap(_.function) ++ subjectFunctions(mapping, path), config.options, config.entity,
+        mapped.flatMap(p => p.numberType.map(p.predicate -> _)).toMap,
+        Some(idTemplate), mapped.flatMap(p => p.template.map(p.predicate -> _)).toMap)
     }).distinct // Mappings reading the same data would duplicate it
   }
 
-  /** Attribute that a predicate is mapped to, and the function transforming it if there is any */
-  private def mappingOf(mapping: Resource, source: String, predicate: String): ((String, String), Option[MappedFunction]) = {
+  private def mappingOf(mapping: Resource, source: String, predicate: String): MappedPredicate = {
     val solutions = select(
-      s"""SELECT ?om ?r WHERE {
+      s"""SELECT ?om ?r ?datatype ?template ?termType WHERE {
          |  ?mp rr:subjectMap ?sm .
          |  ?sm rr:template ?id .
          |  ?mp rr:predicateObjectMap ?pom .
          |  ?pom rr:predicate $predicate .
          |  ?pom rr:objectMap ?om .
          |  OPTIONAL { ?om rml:reference ?r }
+         |  OPTIONAL { ?om rr:datatype ?datatype }
+         |  OPTIONAL { ?om rr:template ?template }
+         |  OPTIONAL { ?om rr:termType ?termType }
          |}""".stripMargin, Some(mapping))
+
+    if (solutions.map(_.get("om")).distinct.size > 1)
+      throw new SquerallException(s"The mappings of '$source' map $predicate several times, only one is supported")
 
     val solution = solutions.lastOption.getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
     val objectMap = solution.getResource("om")
+    val numberType = Option(solution.get("datatype")).flatMap(datatype => NumberType.of(datatype.toString))
 
     if (objectMap.isURIResource) { // the case of FunctionMap
       val function = functionCall(objectMap.getURI, source)
       val attribute = function.fold("")(_.attribute)
-      (predicate -> attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)))
+      MappedPredicate(predicate, attribute, function.map(f => MappedFunction(Some(predicate), f.transformation)), numberType, None)
+    } else if (solution.contains("template")) {
+      if (Option(solution.get("termType")).exists(termType => splitIri(termType.toString)._2 != "IRI"))
+        throw new SquerallException(s"The rr:template of $predicate in '$source' has another rr:termType than rr:IRI")
+      val (attribute, template) = parseTemplate(solution.get("template").toString)
+      MappedPredicate(predicate, attribute, None, None, Some(template))
     } else {
       val attribute = Option(solution.get("r")).getOrElse(throw new SquerallException(
         s"Relevant source '$source' detected but $predicate cannot be read due to mappings issues. " +
-          "For example, are you using `rr:parentTriplesMap` instead of `rml:reference`?"))
-      (predicate -> attribute.toString, None)
+          "For example, are you using `rr:parentTriplesMap` instead of `rml:reference` or `rr:template`?"))
+      MappedPredicate(predicate, attribute.toString, None, numberType, None)
     }
   }
 
@@ -118,17 +157,14 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
     }
   }
 
-  private def idAttributeOf(mapping: Resource, source: String): String = {
-    val template = select(
+  private def subjectTemplateOf(mapping: Resource, source: String): String =
+    select(
       """SELECT ?t WHERE {
         |  ?mp rr:subjectMap ?sm .
         |  ?sm rr:template ?t .
         |}""".stripMargin, Some(mapping)
     ).lastOption.map(_.get("t").toString).getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
-
-    idAttributeIn(template)
-  }
 
   /** @param mapping what ?mp stands for in the query, any mapping by default */
   private def select(query: String, mapping: Option[Resource] = None): Seq[QuerySolution] = {
@@ -145,17 +181,26 @@ object Mapper {
 
   private implicit val sourceConfigReads: Reads[SourceConfig] = Json.reads[SourceConfig]
 
+  /** Attribute that a predicate is mapped to, with the function transforming it, its type and its template if there are any */
+  private case class MappedPredicate(predicate: String,
+                                     attribute: String,
+                                     function: Option[MappedFunction],
+                                     numberType: Option[NumberType],
+                                     template: Option[IriTemplate])
+
   private case class FunctionCall(attribute: String, transformation: String)
 
   private val Placeholder = "\\{([^{}]+)\\}".r
 
   /**
-   * Attribute in the last part of a template having any, e.g. http://example.com/{nr} or http://example.com/item-{nr}
-   * -> nr. IDs made of several attributes cannot be joined with a single one, so they are rejected
+   * Splits a template at the attribute in its last part having any, e.g. http://example.com/item-{nr} -> nr. IDs made of
+   * several attributes cannot be joined with a single one, so they are rejected
    */
-  private[squerall] def idAttributeIn(template: String): String =
+  private[squerall] def parseTemplate(template: String): (String, IriTemplate) =
     template.split("/").reverseIterator.map(Placeholder.findAllMatchIn(_).map(_.group(1)).toList).find(_.nonEmpty) match {
-      case Some(List(attribute)) => attribute
+      case Some(List(attribute)) =>
+        val id = Placeholder.findAllMatchIn(template).toList.last
+        (attribute, IriTemplate(Placeholder.replaceAllIn(template.substring(0, id.start), "{}"), template.substring(id.end)))
       case _ => throw new SquerallException(
         s"The rr:template '$template' needs exactly one attribute as ID, e.g. http://example.com/{id}")
     }

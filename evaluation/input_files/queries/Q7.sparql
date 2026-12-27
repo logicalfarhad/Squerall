@@ -23,5 +23,5 @@ WHERE {
     ?reviewer foaf:name ?revName .
     ?reviewer a foaf:Person .
     FILTER (?price > 5000)
-    FILTER (?product = 9)
+    FILTER (?product = <http://example.com/Product/9>)
 }

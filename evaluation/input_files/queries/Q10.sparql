@@ -1,3 +1,4 @@
+PREFIX dcterms: <http://purl.org/dc/terms/>
 PREFIX bsbm: <http://www4.wiwiss.fu-berlin.de/bizer/bsbm/v01/vocabulary/>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 PREFIX dc: <http://purl.org/dc/elements/1.1/>
@@ -18,7 +19,8 @@ WHERE {
     ?product bsbm:productPropertyTextual5 ?pt .
     ?producer edm:country ?c .
     ?producer foaf:homepage ?h .
-    FILTER (?product > 9)
+    ?product dcterms:identifier ?nr .
+    FILTER (?nr > 9)
     FILTER (?deliveryDays <= 7)
     FILTER (?c = "DE")
 }

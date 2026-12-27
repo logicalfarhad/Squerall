@@ -19,7 +19,7 @@
 		nosql:store nosql:jdbc
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{nr}";
+		rr:template "http://example.com/Producer/{nr}";
 		rr:class bsbm:Producer
 	];
 
@@ -59,7 +59,7 @@
 		nosql:store nosql:parquet
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{nr}";
+		rr:template "http://example.com/Review/{nr}";
 		rr:class schema:Review
 	];
 
@@ -75,12 +75,12 @@
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:producer;
-		rr:objectMap [rml:reference "producer"]
+		rr:objectMap [rr:template "http://example.com/Producer/{producer}"]
 	];
 
 	rr:predicateObjectMap [
 		rr:predicate rev:reviewer;
-		rr:objectMap [rml:reference "person"]
+		rr:objectMap [rr:template "http://example.com/Person/{person}"]
 	];
 
 	rr:predicateObjectMap [
@@ -95,7 +95,7 @@
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:reviewFor;
-		rr:objectMap [rml:reference "product"]
+		rr:objectMap [rr:template "http://example.com/Product/{product}"]
 	];
 
 	rr:predicateObjectMap [
@@ -134,7 +134,7 @@
 		nosql:store nosql:csv
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{nr}";
+		rr:template "http://example.com/Person/{nr}";
 		rr:class foaf:Person
 	];
 
@@ -169,7 +169,7 @@
 		nosql:store nosql:mongodb
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{_id}";
+		rr:template "http://example.com/Offer/{_id}";
 		rr:class schema:Offer
 	];
 
@@ -185,12 +185,12 @@
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:producer;
-		rr:objectMap [rml:reference "producer"]
+		rr:objectMap [rr:template "http://example.com/Producer/{producer}"]
 	];
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:product;
-		rr:objectMap [rml:reference "product"]
+		rr:objectMap [rr:template "http://example.com/Product/{product}"]
 	];
 
 	rr:predicateObjectMap [
@@ -229,8 +229,13 @@
 		nosql:store nosql:cassandra
 	];
 	rr:subjectMap [
-		rr:template "http://example.com/{nr}";
+		rr:template "http://example.com/Product/{nr}";
 		rr:class bsbm:Product
+	];
+
+	rr:predicateObjectMap [
+		rr:predicate dcterms:identifier;
+		rr:objectMap [rml:reference "nr"]
 	];
 
 	rr:predicateObjectMap [
@@ -245,7 +250,7 @@
 
 	rr:predicateObjectMap [
 		rr:predicate bsbm:producer;
-		rr:objectMap [rml:reference "producer"]
+		rr:objectMap [rr:template "http://example.com/Producer/{producer}"]
 	];
 
 	rr:predicateObjectMap [

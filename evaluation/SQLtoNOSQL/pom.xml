@@ -43,14 +43,16 @@
         </dependency>
 
         <dependency>
-            <groupId>io.gatling</groupId>
-            <artifactId>jsonpath_2.12</artifactId>
-            <version>0.7.0</version>
-        </dependency>
-        <dependency>
             <groupId>org.apache.spark</groupId>
             <artifactId>spark-core_2.12</artifactId>
             <version>${spark.version}</version>
+            <exclusions>
+                <!-- jcl-over-slf4j, also from Spark, replaces it with the same classes -->
+                <exclusion>
+                    <groupId>commons-logging</groupId>
+                    <artifactId>commons-logging</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.apache.spark</groupId>
@@ -120,6 +122,9 @@
                           <exclude>META-INF/*.SF</exclude>
                           <exclude>META-INF/*.DSA</exclude>
                           <exclude>META-INF/*.RSA</exclude>
+                          <!-- Of single libraries, meaningless for the whole jar -->
+                          <exclude>module-info.class</exclude>
+                          <exclude>META-INF/versions/*/module-info.class</exclude>
                       </excludes>
                   </filter>
               </filters>

@@ -23,7 +23,7 @@ WHERE {
     ?review bsbm:rating4 ?rating4 .
     ?reviewer foaf:name ?reviewerName .
     ?reviewer a foaf:Person .
-    FILTER (?product = 9)
+    FILTER (?product = <http://example.com/Product/9>)
 }
 ORDER BY DESC(?reviewDate)
 LIMIT 9
