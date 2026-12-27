@@ -1,6 +1,6 @@
 # The evaluation queries on Ontop
 
-[Ontop](https://ontop-vkg.org/guide/) translates SPARQL to SQL, like Squerall does for Presto. This folder runs the 9 evaluation queries on it, to decide whether Squerall needs the [query plan redesign](../../docs/query-plan-design.md).
+[Ontop](https://ontop-vkg.org/guide/) translates SPARQL to SQL, like Squerall does for Presto. This folder runs the 9 evaluation queries on it, to decide whether Squerall needed the [query plan redesign](../../docs/query-plan-design.md).
 
 **Ontop 5.5.0 returned the same values as Squerall for all 9 queries, in about the same time.** This was measured on 26 December 2026, on the Presto 304 server of the evaluation Docker image.
 
@@ -40,9 +40,9 @@ Results are written to `results/`. The script downloads the Ontop image and the 
 
 - **Times** are how long Presto took to execute the SQL of each system: medians of 4 runs, alternating between both. The differences are within the variation between runs, and the data is small.
 - **A whole run**, starting a JVM for each query, took 2.8 s per query on Ontop and 1.9 s on Squerall. Ontop first looks up the tables at every run.
-- **Values** were compared with those of Squerall on Spark, reducing IRIs to their IDs and dates to days. Squerall also returns extra copies of joined variables in Q7 and Q8, which were left out.
+- **Values** were compared with those of Squerall on Spark, reducing IRIs to their IDs and dates to days. Squerall also returned extra copies of joined variables in Q7 and Q8 at the time, which were left out.
 
-Ontop also ran queries that Squerall rejects: `OPTIONAL`, `UNION`, `&&`, `||`, constants, `HAVING`, and a join on `id + 1` written as a `FILTER`. Their results matched SQL written by hand. It leaves out rows with missing values, as SPARQL requires.
+Ontop also ran queries that Squerall rejected at the time: `OPTIONAL`, `UNION`, `&&`, `||`, constants, `HAVING`, and a join on `id + 1` written as a `FILTER`. Their results matched SQL written by hand. It leaves out rows with missing values, as SPARQL requires. Of these, Squerall still rejects `OPTIONAL` and `UNION`.
 
 ## What differs from the Squerall setup
 

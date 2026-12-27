@@ -217,8 +217,8 @@ class PlanBuilderTest {
     val queries = new File("evaluation/input_files/queries").listFiles
     assertEquals(9, queries.length)
     queries.foreach(file => {
-      val (sparql, transformations) = JoinTransformation.extract(Files.read(file.getPath))
-      val plan = new PlanBuilder(mapper.findDataSources).build(sparql, transformations)
+      val (sparql, transformations) = JoinTransformation.extract(Files.read(file.getPath, "query"))
+      val plan = new PlanBuilder(mapper.findSources).build(sparql, transformations)
       assertEquals(file.getName, QueryFactory.create(sparql).getResultVars.toArray.toSeq, plan.variables.map(_.name))
     })
   }

@@ -1,10 +1,11 @@
 package org.squerall
 
+import com.fasterxml.jackson.core.JsonProcessingException
 import org.apache.jena.query.{QueryExecutionFactory, QueryFactory, QuerySolution, QuerySolutionMap}
-import org.apache.jena.rdf.model.{Model, Resource}
-import org.apache.jena.riot.RDFDataMgr
+import org.apache.jena.rdf.model.{Model, ModelFactory, Resource}
+import org.apache.jena.riot.{Lang, RDFParser, RiotException, RiotNotFoundException}
 import org.squerall.Naming._
-import play.api.libs.json.{Json, Reads}
+import play.api.libs.json.{JsResultException, Json, Reads}
 
 import scala.collection.JavaConverters._
 
@@ -17,16 +18,39 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
 
   import Mapper._
 
-  private lazy val mappings: Model = RDFDataMgr.loadModel(mappingsFile)
+  /** In Turtle, unless the extension of the file says otherwise */
+  private lazy val mappings: Model = {
+    val model = ModelFactory.createDefaultModel()
+    try RDFParser.source(mappingsFile).lang(Lang.TURTLE).parse(model)
+    catch {
+      case _: RiotNotFoundException => throw new SquerallException(s"The mappings file '$mappingsFile' does not exist")
+      case e: RiotException => throw new SquerallException(s"The mappings file '$mappingsFile' is not valid: ${e.getMessage}", e)
+    }
+    model
+  }
 
   private lazy val configBySource: Map[String, SourceConfig] =
-    (Json.parse(Files.read(configFile)) \ "sources").as[Seq[SourceConfig]].map(config => config.source -> config).toMap
+    try {
+      val sources = (Json.parse(Files.read(configFile, "config")) \ "sources").as[Seq[SourceConfig]]
+      sources.map(config => config.source -> config).toMap
+    } catch {
+      case e: JsonProcessingException =>
+        throw new SquerallException(s"The config file '$configFile' is not valid JSON: ${e.getOriginalMessage}", e)
+      case e: JsResultException =>
+        val problems = e.errors.map { case (path, errors) => s"$path ${errors.map(_.message).mkString(", ")}".trim }
+        throw new SquerallException(s"The config file '$configFile' has missing or invalid values: ${problems.mkString(", ")}", e)
+    }
 
-  /** Sources having all the predicates of the star, and its class if there is any */
-  def findDataSources(star: String, predicatesObjects: collection.Set[(String, String)]): Seq[DataSource] = {
-    logger.info(s"Looking for data sources relevant to $star, having: $predicatesObjects")
+  /**
+   * Sources having all the predicates of a star, and its class if there is any.
+   *
+   * @param subject variable or IRI, only to log it
+   * @param pairs   predicates with their objects, as the query writes them
+   */
+  def findSources(subject: String, pairs: collection.Set[(String, String)]): Seq[DataSource] = {
+    logger.info(s"Looking for data sources relevant to $subject, having: $pairs")
 
-    val (types, others) = predicatesObjects.toSeq.partition(_._1 == RdfType)
+    val (types, others) = pairs.toSeq.partition(_._1 == RdfType)
     val predicates = others.map(_._1).distinct
 
     val classPatterns = types.map { case (_, cls) => s"?mp rr:subjectMap ?sm . ?sm rr:class $cls ." }
@@ -74,6 +98,9 @@ class Mapper(mappingsFile: String, configFile: String) extends Logging {
          |  OPTIONAL { ?om rr:template ?template }
          |  OPTIONAL { ?om rr:termType ?termType }
          |}""".stripMargin, Some(mapping))
+
+    if (solutions.map(_.get("om")).distinct.size > 1)
+      throw new SquerallException(s"The mappings of '$source' map $predicate several times, only one is supported")
 
     val solution = solutions.lastOption.getOrElse(
       throw new SquerallException(s"The mappings of '$source' have no rr:template in their rr:subjectMap"))
@@ -166,7 +193,8 @@ object Mapper {
   private val Placeholder = "\\{([^{}]+)\\}".r
 
   /**
-   * Splits a template at the attribute in its last part having any, e.g. http://example.com/item-{nr} -> nr. IDs made of several attributes cannot be joined with a single one, so they are rejected
+   * Splits a template at the attribute in its last part having any, e.g. http://example.com/item-{nr} -> nr. IDs made of
+   * several attributes cannot be joined with a single one, so they are rejected
    */
   private[squerall] def parseTemplate(template: String): (String, IriTemplate) =
     template.split("/").reverseIterator.map(Placeholder.findAllMatchIn(_).map(_.group(1)).toList).find(_.nonEmpty) match {

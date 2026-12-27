@@ -1,19 +1,18 @@
 package org.squerall
 
-import org.squerall.plan.{PlanBuilder, PrestoDialect, SqlWriter}
+import org.squerall.plan.{Plan, PrestoDialect, SqlWriter}
 
 import java.sql.{Connection, DriverManager, SQLException}
 import scala.collection.mutable.ArrayBuffer
 
 /** @param prestoUri JDBC URL, e.g. jdbc:presto://localhost:8080 */
-class PrestoExecutor(prestoUri: String) extends Engine with Logging {
+class PrestoEngine(prestoUri: String) extends Engine with Logging {
 
   private lazy val connection: Connection = failingClearly(DriverManager.getConnection(prestoUri, "presto_user", null))
 
   override def prepare(): Unit = connection
 
-  override def compile(query: String, transformations: Seq[JoinTransformation], mapper: Mapper): () => Results = {
-    val plan = new PlanBuilder(mapper.findDataSources).build(query, transformations)
+  override def compile(plan: Plan): () => Results = {
     val sql = new SqlWriter(PrestoDialect, source => Connector.of(source).prestoTable(source)).write(plan)
     () => run(sql)
   }

@@ -4,6 +4,7 @@ import org.apache.jena.graph.{Node, Triple}
 import org.apache.jena.query.Query
 import org.apache.jena.sparql.core.Var
 import org.apache.jena.sparql.expr._
+import org.apache.jena.sparql.expr.aggregate.Aggregator
 import org.apache.jena.sparql.syntax._
 import org.apache.jena.vocabulary.RDF
 
@@ -49,14 +50,17 @@ object SupportedFragment {
     if (query.hasAggregators && query.getGroupBy.isEmpty) unsupported("aggregation without GROUP BY")
     if (query.hasGroupBy && query.getAggregators.isEmpty) unsupported("GROUP BY without aggregation, use DISTINCT instead")
     query.getAggregators.asScala.map(_.getAggregator).foreach(aggregator => {
-      // Printed as e.g. (sum ?price)
-      val isSupported = aggregator.toPrefixString.stripPrefix("(").stripSuffix(")").split(" ") match {
+      val isSupported = partsOf(aggregator) match {
         case Array(function, variable) => Aggregations(function) && variable.startsWith("?")
         case _ => false
       }
       if (!isSupported) unsupported(s"the aggregation $aggregator, only SUM, MIN, MAX, AVG and COUNT of a variable")
     })
   }
+
+  /** Function and variable. Jena prints them as e.g. (sum ?price), and does not give access to all of them */
+  private[squerall] def partsOf(aggregator: Aggregator): Array[String] =
+    aggregator.toPrefixString.stripPrefix("(").stripSuffix(")").split(" ")
 
   private def triplesOf(element: Element): Seq[Triple] = element match {
     case block: ElementPathBlock => block.getPattern.asScala.toSeq.map(path =>
@@ -116,8 +120,23 @@ object SupportedFragment {
     query.getHavingExprs.asScala.flatMap(variablesOf).foreach(variable =>
       if (!computed.exists(_.toString == variable)) unsupported(s"HAVING on $variable, which is neither in GROUP BY nor an aggregation"))
 
-    // Other expressions are rejected when looking for their column
-    val sorted = Option(query.getOrderBy).toSeq.flatMap(_.asScala).map(_.expression).filter(_.isVariable).map(_.asVar)
+    if (query.hasGroupBy) {
+      query.getGroupBy.getVars.asScala.map(_.toString).foreach(variable =>
+        if (!all(variable)) unsupported(s"GROUP BY $variable, which is not in any triple"))
+      query.getAggregators.asScala.map(aggregation => partsOf(aggregation.getAggregator).last).foreach(variable =>
+        if (!all(variable)) unsupported(s"aggregating $variable, which is not in any triple"))
+    }
+
+    val aliases = query.getProject.getExprs
+    val sortedExpressions = Option(query.getOrderBy).toSeq.flatMap(_.asScala).map(_.expression)
+    sortedExpressions.foreach {
+      case aggregation: ExprAggregator if query.isDistinct && !aliases.containsValue(aggregation) =>
+        unsupported("SELECT DISTINCT sorted by an aggregation which is not selected")
+      case _ => // Other expressions are rejected when looking for their column
+    }
+    val sorted = sortedExpressions.filter(_.isVariable).map(_.asVar)
+    sorted.foreach(variable => if (!all(variable.toString) && !aliases.containsKey(variable))
+      unsupported(s"ORDER BY $variable, which is not in any triple"))
     sorted.filter(variable => all(variable.toString)).foreach(variable => {
       if (query.isDistinct && !query.getProjectVars.contains(variable))
         unsupported(s"SELECT DISTINCT sorted by $variable, which is not selected")
@@ -125,8 +144,7 @@ object SupportedFragment {
         unsupported(s"ORDER BY $variable, which is not in GROUP BY")
     })
 
-    val aliases = query.getProject.getExprs.keySet.asScala
-    query.getProjectVars.asScala.filterNot(aliases).map(_.toString).foreach(variable =>
+    query.getProjectVars.asScala.filterNot(aliases.containsKey(_)).map(_.toString).foreach(variable =>
       if (!all(variable)) unsupported(s"selecting $variable, which is not in any triple"))
   }
 

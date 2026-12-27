@@ -39,14 +39,14 @@ class JenaComparisonTest {
     ).mkString("""{"sources": [""", ",", "]}"))
 
     var rows = Seq.empty[Seq[String]]
-    val executor = new SparkExecutor("local[1]", None) {
+    val engine = new SparkEngine("local[1]", None) {
       override def run(data: DataFrame): Results = {
         val collected = data.collect().toSeq.map(_.toSeq)
         rows = collected.map(_.map(value => if (value == null) Missing else if (reduceIris) normalize(idOf(value.toString)) else value.toString))
         new Results(data.columns, collected.size, collected)
       }
     }
-    new Run(executor).application(write("query", query), mappings, config)
+    new QueryRunner(engine).run(write("query", query), mappings, config)
     rows
   }
 
@@ -209,6 +209,7 @@ class JenaComparisonTest {
   @Test def returnsJoinedVariablesOnce(): Unit = {
     assertSame("SELECT ?m ?n WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
     assertSame("SELECT * WHERE { ?p ex:label ?l ; ex:producer ?m . ?m a ex:Producer ; ex:name ?n }")
+    assertSame("SELECT * WHERE { ?p ex:label \"Bolt\" ; ex:value ?v }") // The constant is not a column
   }
 
   @Test def joinsSeveralStarsWithTheSame(): Unit =

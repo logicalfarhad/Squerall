@@ -1,20 +1,16 @@
 # Squerall: one query plan for both engines
 
-*Proposal, 26 December 2026. Steps 1 to 7 of the [order of work](#order-of-work) are built: both engines use the plan.*
+*Designed on 26 December 2026. Steps 1 to 7 of the [order of work](#order-of-work) are built and both engines use the plan. `OPTIONAL` and `UNION` are left.*
 
-> **Update:** Ontop has since run all 9 evaluation queries on Presto, returning the same values as Squerall in about the same time. It already supports most of what this proposal would add, so adopting it was recommended, unless Squerall's own engine is the research subject. See [the evaluation](../evaluation/ontop/README.md). The choice was to build this plan.
+Squerall translates each SPARQL query into one typed plan, and generates the SQL for both Spark and Presto from that plan. Before, each engine assembled loose pieces of the query in its own way, so features such as `OPTIONAL`, `UNION` and `&&` would have had to be built twice.
 
-Squerall should translate each SPARQL query into one typed plan, and generate the SQL for both Spark and Presto from that plan. Today each engine assembles loose pieces of the query in its own way, so features such as `OPTIONAL`, `UNION` and `&&` would have to be built twice.
-
-The work splits into nine pull requests. The first four replace the internals, changing at most the columns of the results. The other five add features and fix three known differences from standard SPARQL.
-
-The decisions taken are [at the end](#decisions).
+> **Alternative:** Ontop also ran all 9 evaluation queries on Presto, with the same values as Squerall in about the same time, and already supports most of SPARQL. See [the evaluation](../evaluation/ontop/README.md) and the [decisions](#decisions).
 
 ## The problem
 
-Squerall can now reject the queries it does not support, but the current structure makes it hard to support them.
+Squerall could reject the queries it did not support, but its structure made it hard to support them.
 
-Today:
+Before:
 
 ```mermaid
 flowchart LR
@@ -23,7 +19,7 @@ flowchart LR
   B --> D[Presto: its own SQL code]
 ```
 
-Proposed:
+Now:
 
 ```mermaid
 flowchart LR
@@ -33,10 +29,10 @@ flowchart LR
   C --> E[Presto]
 ```
 
-- **There is no place for new features.** A query becomes a map of stars, a list of joins and a list of filters. None of these can hold an `OPTIONAL` or a `UNION`.
-- **Filters are text.** A filter is a column name, an operator and a string, so it cannot hold `&&` or compare two variables.
-- **Every feature is written twice.** Transformations, for example, exist once as Spark DataFrame code and once as Presto SQL.
-- **Column names leak into the results.** Selecting `?l` returns a column called `p_label_ex`.
+- **There was no place for new features.** A query became a map of stars, a list of joins and a list of filters. None of these could hold an `OPTIONAL` or a `UNION`.
+- **Filters were text.** A filter was a column name, an operator and a string, so it could not hold `&&` or compare two variables.
+- **Every feature was written twice.** Transformations, for example, existed once as Spark DataFrame code and once as Presto SQL.
+- **Column names leaked into the results.** Selecting `?l` returned a column called `p_label_ex`.
 
 ## Goals
 
@@ -67,7 +63,7 @@ case class Limit(input: Plan, size: Long)
 sealed trait Expr   // Variable, constants, Comparison, And, Or, Not, IsBound, Like
 ```
 
-`LeftJoin`, `And`, `Or`, `Not` and `IsBound` come with the steps that need them. The rest is in [Plan.scala](../src/main/scala/org/squerall/plan/Plan.scala).
+`LeftJoin` and `IsBound` come with `OPTIONAL`. The rest is in [Plan.scala](../src/main/scala/org/squerall/plan/Plan.scala).
 
 ### From SPARQL to the plan
 
@@ -84,9 +80,11 @@ Jena already does the hard part. `Algebra.compile`, in the Jena 4.4 that Squeral
 | `HAVING` | `filter` over `group` | `Filter` over `Aggregate` |
 | `ORDER BY`, `LIMIT` | `order`, `slice` | `Sort`, `Limit` |
 
-- **Several sources for a star** become a `Union` of scans, as today.
+- **Several sources for a star** become a `Union` of scans.
 - **`TRANSFORM`** and the functions in the mappings belong to the columns of a `Scan`. A variable then has the same value on both sides of a join, so joins only need to know which variables they share.
-- **Unknown operators are rejected**, so anything not translated still fails with a clear error. This replaces most of `SupportedFragment`.
+- **Unknown operators are rejected**, so anything not translated still fails with a clear error. `SupportedFragment` still checks the query first, as it can name what the user wrote.
+
+[PlanBuilder](../src/main/scala/org/squerall/plan/PlanBuilder.scala) translates the operators. It leaves the triples to `PatternPlanner`, conditions to `ConditionBuilder`, and `IriRules` says how both compare IRIs.
 
 ## Matching standard SPARQL
 
@@ -115,7 +113,7 @@ Strict rules only apply where the mappings give enough information:
 | --- | --- |
 | Two IRIs with the same template | Compares the keys only, so filters and joins still reach the source |
 | Two IRIs with different templates | No rows, as in SPARQL, with a warning |
-| An IRI and a plain value | Compares plain values as today, with a warning |
+| An IRI and a plain value | Compares plain values, with a warning |
 
 Mappings opt in by giving an object its own `rr:template`, e.g. `http://example.com/Producer/{producer}`. The evaluation mappings now have one template per class. The filters of Q7, Q8 and Q10 changed, as they compared `?product` with a number.
 
@@ -147,7 +145,7 @@ trait Connector {
 }
 ```
 
-Not done yet: the values now fixed in the code move to the config file, keeping today's values as defaults: `hdfs://localhost:9000`, the Presto catalog names, and MySQL as the only JDBC database.
+Not done yet: the values now fixed in the code move to the config file, keeping the current values as defaults: `hdfs://localhost:9000`, the Presto catalog names, and MySQL as the only JDBC database.
 
 Running and timing stay as they are: an untimed `prepare`, then one execution read to the last row.
 

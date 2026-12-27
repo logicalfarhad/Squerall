@@ -2,12 +2,12 @@ package org.squerall
 
 import org.apache.hadoop.fs.Path
 import org.apache.spark.sql.{AnalysisException, DataFrame, Row, SaveMode, SparkSession}
-import org.squerall.plan.{Plan, PlanBuilder, SparkDialect, SqlWriter}
+import org.squerall.plan.{Plan, SparkDialect, SqlWriter}
 
 import scala.collection.mutable
 
 /** @param outputPath where to write all the results, in JSON format. Without it, they are only printed */
-class SparkExecutor(sparkUri: String, outputPath: Option[String]) extends Engine with Logging {
+class SparkEngine(sparkUri: String, outputPath: Option[String]) extends Engine with Logging {
 
   // TODO: set the config that a relevant data source may require
   private lazy val spark: SparkSession = SparkSession.builder.master(sparkUri).appName("Squerall").getOrCreate
@@ -17,10 +17,7 @@ class SparkExecutor(sparkUri: String, outputPath: Option[String]) extends Engine
     outputPath.foreach(checkOverwritable)
   }
 
-  override def compile(query: String, transformations: Seq[JoinTransformation], mapper: Mapper): () => Results = {
-    val plan = new PlanBuilder(mapper.findDataSources).build(query, transformations)
-    () => run(dataOf(plan))
-  }
+  override def compile(plan: Plan): () => Results = () => run(dataOf(plan))
 
   /** Reads each source as a view, for the SQL of the plan to use them */
   private def dataOf(plan: Plan): DataFrame = {

@@ -7,6 +7,7 @@ Currently supported data sources:
 - MongoDB
 - Cassandra
 - JDBC (MySQL)
+- RDF files in N-Triples, on Spark only
 
 To get an understanding of Squerall basics, which also helps understand the installation steps hereafter, we need to understand the concepts below:
 
@@ -67,6 +68,16 @@ In order for data to connect to a data source, users need to provide a set of co
 }
 ```
 
+The options depend on the type of source:
+
+| Type | Options |
+|---|---|
+| CSV, Parquet | Those of the Spark reader, e.g. `header` and `delimiter` |
+| MongoDB | `url`, `database`, `collection` and, optionally, `options` |
+| Cassandra | `keyspace` and `table` |
+| JDBC | `url`, including the database, `dbtable`, `user`, `password` and `driver` |
+| RDF | `class`: which entities to read, e.g. `http://xmlns.com/foaf/0.1/Person`. The mappings refer to the IRIs of the predicates without `http://`, e.g. `rml:reference "xmlns.com/foaf/0.1/name"`, and to the subjects as `id` |
+
 It is necessary to link the configured source (`"source": "//Offer"`)  to the mapped source (`rml:logicalSource rml:source "//Offer"`, see Mapping section above)
 
 These objects are listed under `sources`, see [config](evaluation/input_files/config) for a complete config file.
@@ -105,6 +116,7 @@ Anything else is rejected with an error saying what is not supported, before any
 * Grouping by a _subject_ variable.
 * Sorting by a variable that is missing from `SELECT DISTINCT`, or from `GROUP BY` if there is one.
 * Mappings whose `rr:template` ends with several attributes, e.g. `http://example.com/{country}-{nr}`.
+* Predicates mapped several times in the same mapping.
 * `TRANSFORM` on a join that the query does not have.
 
 Only rows having a value for every predicate of the query are returned.
@@ -112,12 +124,9 @@ Only rows having a value for every predicate of the query are returned.
 Some results still differ from standard SPARQL:
 * References mapped with `rml:reference` are plain values, so joins only compare IDs. A filter on them takes an ID: `FILTER (?product = 9)`.
 * IRIs are returned as their ID, e.g. `9`, and sorted by it. They are only returned whole if the same variable has IRIs of several templates.
+* Only the last attribute of a template is the ID. With `http://example.com/{country}/{nr}`, number 1 of one country joins number 1 of another.
 * Values that do not fit the `rr:datatype` in the mappings, e.g. `large` as an `xsd:integer`, count as missing.
 * Numbers in CSV files are compared as text if the mappings do not declare their `rr:datatype`.
-
-Also:
-* When using a SPARQL query with only one star, add the object variable to SELECT.
-
 
 ### 4. Data Transformations for joins
 Data from different data sources may not be readily joinable. Squerall allows the users to declare transformations that are executed on the fly on query-time on join keys. Transformations that hold for all queries can be declared at the mapping level, and those that change from one query to another at the query level.
@@ -153,7 +162,7 @@ Next:
 ] .
 ```
 
-This adds 123 to all the values of the attribute `producer`. The first parameter is the attribute, the next ones are the parameters of the function. `rml:logicalSource` has to be the source of the mapping using the function. Available functions are `grel:scale`, `grel:toInt`, `grel:skip`, `grel:substitute`, `grel:replace`, `grel:prefix` and `grel:postfix`, corresponding to the transformations listed below. The `rr:datatype` of a transformed attribute goes in the function map, and is the type after transforming it.
+This adds 123 to the values of the attribute `producer` when a query joins them. Otherwise they are returned and filtered as they are in the source. The first parameter is the attribute, the next ones are the parameters of the function. `rml:logicalSource` has to be the source of the mapping using the function. Available functions are `grel:scale`, `grel:toInt`, `grel:skip`, `grel:substitute`, `grel:replace`, `grel:prefix` and `grel:postfix`, corresponding to the transformations listed below. The `rr:datatype` of a transformed attribute goes in the function map, and is the type after transforming it.
 
 #### 4.2 Query level (experimental)
 Users add a clause at the very end of the basic graph pattern (BGP), in this way:
@@ -191,7 +200,7 @@ Squerall takes the following arguments, in this order:
 | master URI | Spark master, or Presto JDBC URL |
 | `r` or `n` | Whether to reorder joins. Currently ignored |
 | `s` or `p` | Query engine: Spark or Presto |
-| output directory | Optional, Spark only: where to write all the results, in JSON format. It is replaced at every run, so it must be new, empty or hold only previous results. Without it, all the results are fetched into the memory of the driver, which Spark limits to 1 GB by default (`spark.driver.maxResultSize`). In both cases, the first 50 are printed |
+| output directory | Optional, and rejected with Presto: where to write all the results, in JSON format. It is replaced at every run, so it must be new, empty or hold only previous results. Without it, all the results are fetched into the memory of the driver, which Spark limits to 1 GB by default (`spark.driver.maxResultSize`). In both cases, the first 50 are printed |
 
 #### Spark
 Squerall uses Spark 3.5.10, and the cluster must run Spark 3.5 too. Download it from the [Spark website](https://spark.apache.org/downloads.html). Spark runs either in a single node or in a cluster, see the [standalone cluster guide](https://spark.apache.org/docs/3.5.10/spark-standalone.html).
@@ -223,6 +232,21 @@ To compare Spark with Presto:
 CSV and Parquet sources without a scheme (e.g. `/root/data/person.csv`) are read by Spark from HDFS at `hdfs://localhost:9000`. Use a full URI in both the mappings and config files to read from elsewhere, e.g. `file:///root/data/person.csv` or `hdfs://namenode:9000/person.csv`.
 
 HDFS is only needed for the former. Download Hadoop from the [Hadoop website](https://hadoop.apache.org/releases.html).
+
+## Code structure
+A query goes through these steps, all in [org.squerall](src/main/scala/org/squerall):
+
+| Step | Code |
+|---|---|
+| Reads the arguments and the query, times and prints the results | `Main`, `QueryRunner` |
+| Takes `TRANSFORM` out of the query, and rejects what is not supported | `JoinTransformation`, `SupportedFragment` |
+| Finds the sources having the data, from the mappings and config files | `Mapper` |
+| Translates the query to a plan, which is the same for both engines | `plan.PlanBuilder`, using `PatternPlanner` for the triples and `ConditionBuilder` for the filters |
+| Writes the plan as SQL | `plan.SqlWriter`, with a `Dialect` for each engine |
+| Runs the SQL | `SparkEngine` or `PrestoEngine` |
+| Says how each engine reads a type of source | `Connector` |
+
+To support another type of source, add it to `Connector`. The type is the name after `nosql:` in the mappings. See the [design of the query plan](docs/query-plan-design.md) for the reasons behind it.
 
 ## Evaluation
 See [evaluation](evaluation/README.md) for queries, mappings and results over data generated with the Berlin Benchmark (BSBM).

@@ -7,7 +7,7 @@ import java.lang.reflect.{InvocationHandler, Method, Proxy}
 import java.sql.{Connection, Driver, DriverManager, ResultSet, ResultSetMetaData, SQLException, Statement}
 import scala.reflect.ClassTag
 
-class PrestoExecutorTest {
+class PrestoEngineTest {
 
   /** Implements the given methods only */
   private def stub[T](methods: PartialFunction[String, Any])(implicit tag: ClassTag[T]): T =
@@ -34,10 +34,10 @@ class PrestoExecutorTest {
 
     DriverManager.registerDriver(driver)
     try {
-      val executor = new PrestoExecutor("jdbc:fake")
-      executor.prepare()
+      val engine = new PrestoEngine("jdbc:fake")
+      engine.prepare()
       val results =
-        try executor.run("SELECT name FROM product")
+        try engine.run("SELECT name FROM product")
         finally assertEquals(1, closed)
       (results, executed, closed)
     } finally DriverManager.deregisterDriver(driver)

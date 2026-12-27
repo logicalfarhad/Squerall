@@ -1,19 +1,22 @@
 package org.squerall
 
+import org.squerall.plan.PlanBuilder
+
 /**
  * Answers a SPARQL query with the given engine.
  *
  * Originally created by mmami on 26.01.17
  */
-class Run(engine: Engine) extends Logging {
+class QueryRunner(engine: Engine) extends Logging {
 
-  def application(queryFile: String, mappingsFile: String, configFile: String): Unit = {
-    val queryText = Files.read(queryFile)
+  def run(queryFile: String, mappingsFile: String, configFile: String): Unit = {
+    val queryText = Files.read(queryFile, "query")
     println(s"Going to execute the query: \n$queryText")
 
     logger.info("QUERY ANALYSIS")
     val (sparql, transformations) = JoinTransformation.extract(queryText)
-    val execute = engine.compile(sparql, transformations, new Mapper(mappingsFile, configFile))
+    val plan = new PlanBuilder(new Mapper(mappingsFile, configFile).findSources).build(sparql, transformations)
+    val execute = engine.compile(plan)
 
     engine.prepare()
 

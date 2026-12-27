@@ -3,42 +3,6 @@ package org.squerall.plan
 import org.squerall.Transformation._
 import org.squerall.{DataSource, Transformation}
 
-/** What differs from one SQL engine to another */
-trait Dialect {
-
-  /** Quotes the name of a column */
-  def name(name: String): String
-
-  def text(value: String): String
-
-  /** Turns an expression of any type into text, where the engine does not do it by itself */
-  def asText(sql: String): String
-
-  /** Condition leaving out the missing values of an attribute, where these are not nulls */
-  def isPresent(attribute: String, source: DataSource): Option[String] = None
-}
-
-object SparkDialect extends Dialect {
-  override def name(name: String): String = "`" + name.replace("`", "``") + "`"
-
-  override def text(value: String): String = "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
-
-  override def asText(sql: String): String = sql
-}
-
-object PrestoDialect extends Dialect {
-  override def name(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
-
-  override def text(value: String): String = "'" + value.replace("'", "''") + "'"
-
-  /** Presto does not compare text with other types */
-  override def asText(sql: String): String = s"CAST($sql AS VARCHAR)"
-
-  /** Hive reads the missing values of CSV files as empty text, unlike Spark */
-  override def isPresent(attribute: String, source: DataSource): Option[String] =
-    if (source.sourceType == "csv") Some(s"${asText(attribute)} != ''") else None
-}
-
 /**
  * Writes a plan as a single SQL query, whose columns are named after the variables.
  *
@@ -70,7 +34,7 @@ class SqlWriter(dialect: Dialect, table: DataSource => String) {
 
         val values = columns.map(column => column.variable -> transform(attribute(column), column.transformations))
         Select(s"${table(source)} AS t", values, where =
-          (values.map { case (_, sql) => s"$sql IS NOT NULL" } ++ columns.flatMap(column => dialect.isPresent(attribute(column), source))).distinct)
+          (values.map { case (_, sql) => s"$sql IS NOT NULL" } ++ columns.flatMap(column => dialect.presenceCondition(attribute(column), source))).distinct)
 
       case Filter(input, condition) =>
         val select = plain(input)

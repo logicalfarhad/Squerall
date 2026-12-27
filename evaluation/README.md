@@ -1,38 +1,20 @@
-[![Gitter](https://img.shields.io/gitter/room/DAVFoundation/DAV-Contributors.svg?style=flat-square)](https://gitter.im/sparkall)
-
 # Evaluation
-To test out the feasibility and performence of Sparkall, i.e., querying heterogeneous data residing in a Data Lake, we have generated data using Berlin Bernchmark (BSBM). We have taken 5 tables: Product, Producer, Offer, Review, and Person , and saved them in Cassandra, MySQL, MongoDB, Parquet and CSV, respectively.
+To test out the feasibility and performance of Squerall, i.e., querying heterogeneous data residing in a Data Lake, we have generated data using the Berlin Benchmark (BSBM). We have taken 5 tables: Product, Producer, Offer, Review, and Person, and saved them in Cassandra, MySQL, MongoDB, Parquet and CSV, respectively.
 
 We have generated three sizes of the data using the following BSBM scale factors (number of products): 500k, 1,5m, and 5m. To give a sense of the size of data, we provide how much those scale factors would generate of RDF triples: the 1,5m scale factor generates 500m triples, and the 5m scale factor generates 1,75b triples. As we took 5 tables, the previous numbers are not accurate, there are 5 more tables not considered. However, the taken tables contain most of the data.
 
 ## Queries
-Original BSBM queries touch only 1~3 tables at once at most. That does not serve best Sparkall purpose, that of querying several data sources in one query. We therefore had to alter the queries so to use more tables. Further, some of BSBM queries use tables outside of the set of tables we chose, like Vendor, se we repaced unused tables with used ones, e.g., Vendor with Producer. We also ommited three queries that have unsupported syntax: DESCRIBE (Q9), UNION (Q11), and CONSTRUCT (Q12).
+Original BSBM queries touch only 1~3 tables at once at most. That does not serve the purpose of Squerall best, that of querying several data sources in one query. We therefore had to alter the queries to use more tables. Further, some of BSBM queries use tables outside of the set of tables we chose, like Vendor, so we replaced unused tables with used ones, e.g., Vendor with Producer. We also omitted three queries that have unsupported syntax: DESCRIBE (Q9), UNION (Q11), and CONSTRUCT (Q12).
 
-Full list of queries is available in this repo along this README.
+All the queries are in [input_files/queries](input_files/queries), next to their mappings and config files.
 
-SPARQL queries are expressed using the Ontology terms the data was previously mapped to. SPARQL query should conform to the currently supported SPARQL fragment:
-
-SPARQL fragment supported is:
-```SPARQL
-Query       := Prefix* SELECT Distinguish WHERE{ Clauses } Modifiers?
-Prefix      := PREFIX "string:" IRI
-Distinguish := DISTINCT? (“*”|(Var|Aggregate)+)
-Aggregate   := (AggOpe(Var) ASVar)
-AggOpe      := SUM|MIN|MAX|AVG|COUNT
-Clauses     := TP* Filter?
-Filter      := FILTER (Var FiltOpe Litteral)
-             | FILTER regex(Var, "%string%")
-FiltOpe     :==|!=|<|<=|>|>=
-TP          := VarIRIVar .|Varrdf:type IRI.
-Var         := "?string"
-Modifiers   := (LIMITk)? (ORDER BY(ASC|DESC)? Var)? (GROUP BYVar+)?
-```
+See the main README for the [supported SPARQL](../README.md#3-sparql-query-interface).
 
 ## Docker
-We provide a [Dockerfile](../Dockerfile) to reproduce the conducted experiments. It downloads Spark and installs three databases: Cassandra, MongoDB and MySQL. It downloads the BSBM data generator and generates a small dataset. It then runs a tailored (for BSBM) Spark-based data loader, which loads BSBM data to the aformentioned databases and files. Finally it gets the queries from this repository and runs over them Sparkall.
+We provide a [Dockerfile](../Dockerfile) to reproduce the conducted experiments. It downloads Spark and installs three databases: Cassandra, MongoDB and MySQL. It downloads the BSBM data generator and generates a small dataset. It then runs a tailored (for BSBM) Spark-based data loader, which loads BSBM data to the aforementioned databases and files. Finally it gets the queries from this repository and runs Squerall over them.
 
 - Build the image as usual. Change directory to where the Dockerfile is and run: `docker build -t squerall .`.
-- Run the image as usual. Run: `docker run -it squerall`*. You will get a welcome screen explaining to you what you see and how to proceed.
+- Run the image as usual. Run: `docker run -it squerall`. You will get a welcome screen explaining to you what you see and how to proceed.
 
 You will be logged in to a functioning Ubuntu system with root user. The system has Cassandra, MongoDB and MySQL preloaded with the experiments data. For example you can see your data inside those databases, just log to their respective CLIs:
 ```

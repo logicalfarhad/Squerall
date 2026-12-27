@@ -105,6 +105,8 @@ class SupportedFragmentTest {
     assertRejected(s"SELECT ?n WHERE { $Join } GROUP BY ?n", "without aggregation")
     assertRejected(s"SELECT ?m (COUNT(?l) AS ?c) WHERE { $Join } GROUP BY ?m", "GROUP BY ?m")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l } GROUP BY (strlen(?l) AS ?s)", "GROUP BY an expression")
+    assertRejected("SELECT ?l (COUNT(?absent) AS ?c) WHERE { ?p ex:label ?l } GROUP BY ?l", "aggregating ?absent")
+    assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l } GROUP BY ?absent", "GROUP BY ?absent")
   }
 
   @Test def rejectsTransformationsWithoutEffect(): Unit = {
@@ -122,6 +124,10 @@ class SupportedFragmentTest {
   @Test def rejectsSortingByVariablesThatAreGone(): Unit = {
     assertRejected("SELECT DISTINCT ?l WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v", "sorted by ?v")
     assertRejected("SELECT (COUNT(?l) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v ; ex:country ?n } GROUP BY ?n ORDER BY ?v", "not in GROUP BY")
+    assertRejected("SELECT ?l WHERE { ?p ex:label ?l } ORDER BY ?absent", "ORDER BY ?absent")
+    assertRejected("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY MAX(?v)", "aggregation which is not selected")
+    plan("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY COUNT(?v)")
+    plan("SELECT DISTINCT ?l (COUNT(?v) AS ?c) WHERE { ?p ex:label ?l ; ex:value ?v } GROUP BY ?l ORDER BY ?c")
     plan("SELECT DISTINCT * WHERE { ?p ex:label ?l ; ex:value ?v } ORDER BY ?v")
   }
 }

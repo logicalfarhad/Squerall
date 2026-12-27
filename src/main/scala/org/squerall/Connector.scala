@@ -2,8 +2,6 @@ package org.squerall
 
 import org.apache.spark.sql.{DataFrame, SparkSession}
 
-import scala.collection.JavaConverters._
-
 /** How each engine reads a type of source */
 trait Connector {
 
@@ -51,37 +49,42 @@ object Connector {
       spark.read.format("org.apache.spark.sql.cassandra").options(source.options).load()
 
     override def prestoTable(source: DataSource): String =
-      s"cassandra.${source.options("keyspace")}.${source.options("table")}"
+      s"cassandra.${source.option("keyspace")}.${source.option("table")}"
   }
 
   private object MongoDb extends Connector {
     override def read(source: DataSource, spark: SparkSession): DataFrame =
       spark.read.format("mongodb")
-        .option("connection.uri", uri(source.options))
-        .option("database", source.options("database"))
-        .option("collection", source.options("collection"))
+        .option("connection.uri", uri(source))
+        .option("database", source.option("database"))
+        .option("collection", source.option("collection"))
         .option("partitioner", "com.mongodb.spark.sql.connector.read.partitioner.PaginateBySizePartitioner")
         .load()
 
     /** E.g. mongodb://172.18.160.16,172.18.160.17/db.offer?replicaSet=mongo-rs */
-    private def uri(options: Map[String, String]): String = {
-      val parameters = options.get("options").filter(_.nonEmpty).fold("")("?" + _)
-      s"mongodb://${options("url")}/${options("database")}.${options("collection")}$parameters"
+    private def uri(source: DataSource): String = {
+      val parameters = source.options.get("options").filter(_.nonEmpty).fold("")("?" + _)
+      s"mongodb://${source.option("url")}/${source.option("database")}.${source.option("collection")}$parameters"
     }
 
     override def prestoTable(source: DataSource): String =
-      s"mongodb.${source.options("database")}.${source.options("collection")}"
+      s"mongodb.${source.option("database")}.${source.option("collection")}"
   }
 
   private object Jdbc extends Connector {
+
+    /** E.g. db in jdbc:mysql://localhost:3306/db?useUnicode=true */
+    private val DatabaseInUrl = "^jdbc:\\w+://[^/]+/([^/?]+)".r
+
     override def read(source: DataSource, spark: SparkSession): DataFrame =
       spark.read.format("jdbc").options(source.options).load()
 
     // TODO: currently JDBC is only MySQL, improve this
     override def prestoTable(source: DataSource): String = {
-      // Get only the database from the URL, e.g. jdbc:mysql://localhost:3306/db?useUnicode=true
-      val database = source.options("url").split("/")(3).split("\\?")(0)
-      s"mysql.$database.${source.options("dbtable")}"
+      val url = source.option("url")
+      val database = DatabaseInUrl.findFirstMatchIn(url).map(_.group(1)).getOrElse(
+        throw new SquerallException(s"The url of '${source.path}' has no database, expected e.g. jdbc:mysql://localhost:3306/db"))
+      s"mysql.$database.${source.option("dbtable")}"
     }
   }
 
@@ -92,6 +95,6 @@ object Connector {
 
   private object Rdf extends Connector {
     override def read(source: DataSource, spark: SparkSession): DataFrame =
-      new NTtoDF().options(source.options.asJava).read(source.path, spark.sparkContext.master).toDF()
+      NTriples.read(source.path, source.option("class"), spark)
   }
 }

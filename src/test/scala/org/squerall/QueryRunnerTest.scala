@@ -9,7 +9,7 @@ import scala.annotation.meta.getter
 import scala.io.Source
 
 /** Runs whole queries on Spark, over CSV files */
-class RunTest {
+class QueryRunnerTest {
 
   @(Rule@getter) val folder = new TemporaryFolder
 
@@ -46,8 +46,8 @@ class RunTest {
     val config = write("config", sources.mkString("""{"sources": [""", ",", "]}"))
     val output = folder.getRoot.toPath.resolve("output")
 
-    new Run(new SparkExecutor("local[1]", Some(output.toString)))
-      .application(write("query", "PREFIX ex: <http://ex.org/v/> " + query), mappings, config)
+    new QueryRunner(new SparkEngine("local[1]", Some(output.toString)))
+      .run(write("query", "PREFIX ex: <http://ex.org/v/> " + query), mappings, config)
 
     output.toFile.listFiles.filter(_.getName.startsWith("part-")).toSeq.flatMap(file => {
       val source = Source.fromFile(file)
@@ -133,7 +133,7 @@ class RunTest {
 
   @Test def rejectsBeforeReadingAnyData(): Unit =
     try {
-      new Run(new SparkExecutor("local[1]", None)).application(
+      new QueryRunner(new SparkEngine("local[1]", None)).run(
         write("query", "SELECT ?l WHERE { ?p <http://ex.org/v/label> ?l } OFFSET 1"), "absent", "absent")
       fail("Should have been rejected")
     } catch {
