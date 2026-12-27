@@ -15,7 +15,7 @@
         <!-- Applies to all Jackson libraries, see jackson-bom below -->
         <jackson.version>2.18.13</jackson.version>
         <spark.version>3.5.10</spark.version>
-        <!-- Has to match the one of Spark -->
+        <!-- Used when running on Presto. Spark uses its own version -->
         <log4j.version>2.20.0</log4j.version>
         <junit.version>4.13.2</junit.version>
         <maven.compiler.release>11</maven.compiler.release>
