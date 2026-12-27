@@ -127,7 +127,7 @@ Some results still differ from standard SPARQL:
 * References mapped with `rml:reference` are plain values, so joins only compare IDs. A filter on them takes an ID: `FILTER (?product = 9)`.
 * IRIs are returned as their ID, e.g. `9`, and sorted by it. They are only returned whole if the same variable has IRIs of several templates.
 * Values that do not fit the `rr:datatype` in the mappings, e.g. `large` as an `xsd:integer`, count as missing.
-* Numbers in CSV files are sorted, joined and compared with each other as text if the mappings do not declare their `rr:datatype`. Comparing them with a number, e.g. `FILTER (?price > 5)`, works without it.
+* Numbers in CSV files are sorted and compared with each other as text if the mappings do not declare their `rr:datatype`. Comparing them with a number, e.g. `FILTER (?price > 5)`, works without it.
 
 ### 4. Data Transformations for joins
 Data from different data sources may not be readily joinable. Squerall allows the users to declare transformations that are executed on the fly on query-time on join keys. Transformations that hold for all queries can be declared at the mapping level, and those that change from one query to another at the query level.
@@ -221,8 +221,10 @@ java -cp squerall-1.0.0.jar org.squerall.Main query.sparql mappings.ttl config j
 ```
 Presto needs a catalog for each type of source: `hive` (CSV and Parquet), `cassandra`, `mongodb` and `mysql`. See [examples](evaluation/Presto_files/catalog).
 
+The same IDs may be text in one source and numbers in another, e.g. in a CSV file and in MySQL. Squerall asks Presto for the types of the columns and converts them where they differ, so `1` joins `1`, but `01` does not join `1`.
+
 #### Execution time
-Squerall executes a query once and prints its `Query execution time`, in milliseconds. For both engines, it goes from accessing the sources to the last result. It leaves out analysing the query and the mappings, starting Spark, opening the connection to Presto, and printing the results. If the query fails, no time is printed and the exit code is not 0.
+Squerall executes a query once and prints its `Query execution time`, in milliseconds. For both engines, it goes from accessing the sources to the last result. It leaves out analysing the query and the mappings, looking up the types of the columns in Presto, starting Spark, opening the connection to Presto, and printing the results. If the query fails, no time is printed and the exit code is not 0.
 
 To compare Spark with Presto:
 * Run Spark without an output directory, otherwise the time includes writing the results.

@@ -9,7 +9,7 @@ trait Engine {
   def prepare(): Unit
 
   /**
-   * Works out how to run a plan, without accessing the sources.
+   * Works out how to run a plan, without reading the data of the sources. It may look up their types.
    *
    * @return executes the plan, only once, until its last result
    */

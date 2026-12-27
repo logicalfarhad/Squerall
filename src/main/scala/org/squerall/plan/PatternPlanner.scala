@@ -150,7 +150,7 @@ private[plan] class PatternPlanner(findSources: (String, collection.Set[(String,
         }
         case (input, (column, (node, _))) =>
           val value = if (node.isVariable) variableOf(node) else IriRules.constantOf(NodeValue.makeNode(node))
-          if (node.isLiteral) IriRules.checkNumber(s"an object of ${star.subject}", ValueKind.of(scanned, column), value)
+          if (node.isLiteral) IriRules.checkNumber(s"an object of ${star.subject}", new ValueKinds().of(scanned, column), value)
           if (column == value) input else Filter(input, Comparison(column, Comparison.Equal, value))
       }
     })

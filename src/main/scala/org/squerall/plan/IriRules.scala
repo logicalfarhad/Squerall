@@ -38,7 +38,7 @@ private[plan] object IriRules {
 
   /** Numbers are never equal to other values, but the engines would convert one of them */
   def checkNumber(what: String, kinds: Set[ValueKind], constant: Expr): Unit = constant match {
-    case _: TextConstant | _: BooleanConstant if kinds == Set(ValueKind.Number) =>
+    case _: TextConstant | _: BooleanConstant if ValueKind.areNumbers(kinds) =>
       val value = textOf(constant)
       unsupported(s"""comparing $what with "$value", as its values are numbers""" +
         (if (Try(BigDecimal(value)).isSuccess) s". Use $value without quotes instead" else ""))

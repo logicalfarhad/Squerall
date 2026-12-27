@@ -86,7 +86,7 @@ private[plan] class ConditionBuilder(variableOf: Var => Variable, input: Plan) e
 
   /** It would be a mistake, as IRIs and numbers are different from any other value */
   private def checkConstant(variable: Variable, constant: Expr): Unit = termOf(variable) match {
-    case Plain => IriRules.checkNumber(s"?${variable.name}", ValueKind.of(input, variable), constant)
+    case Plain => IriRules.checkNumber(s"?${variable.name}", new ValueKinds().of(input, variable), constant)
     case IriId(template) => IriRules.rejectPlain(s"?${variable.name}", constant, Some(template))
     case _: WholeIri => IriRules.rejectPlain(s"?${variable.name}", constant, None)
   }

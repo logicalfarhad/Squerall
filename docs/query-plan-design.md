@@ -135,6 +135,7 @@ Both engines run SQL, so one SQL writer serves both, with a small dialect for ea
 | Quoting names | `` `name` `` | `"name"` |
 | Text type | `STRING` | `VARCHAR` |
 | Reading a source | Temporary view | Table of a catalog |
+| Comparing text with numbers | Converts them by itself | Refuses to, so their types are looked up and converted in the SQL |
 | Missing values in CSV files | `NULL` | Empty text, as Hive reads them |
 
 Each type of source becomes one class, which says how each engine reads it:

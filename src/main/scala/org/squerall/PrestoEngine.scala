@@ -1,8 +1,9 @@
 package org.squerall
 
-import org.squerall.plan.{Plan, PrestoDialect, SqlWriter}
+import org.squerall.plan.{Plan, PrestoDialect, SqlWriter, ValueKind, ValueKinds}
 
 import java.sql.{Connection, DriverManager, SQLException}
+import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 
 /** @param prestoUri JDBC URL, e.g. jdbc:presto://localhost:8080 */
@@ -13,8 +14,28 @@ class PrestoEngine(prestoUri: String) extends Engine with Logging {
   override def prepare(): Unit = connection
 
   override def compile(plan: Plan): () => Results = {
-    val sql = new SqlWriter(PrestoDialect, source => Connector.of(source).prestoTable(source)).write(plan)
+    val sql = new SqlWriter(PrestoDialect, tableOf, new ValueKinds(kindOf)).write(plan)
     () => run(sql)
+  }
+
+  private def tableOf(source: DataSource): String = Connector.of(source).prestoTable(source)
+
+  private val kindsByTable = mutable.Map.empty[String, Map[String, ValueKind]]
+
+  /** Presto does not compare text with numbers, so the actual types are needed to convert them */
+  private def kindOf(source: DataSource, attribute: String): ValueKind = {
+    val table = tableOf(source)
+    // Presto ignores the case of names. Missing columns are reported when running the query
+    kindsByTable.getOrElseUpdate(table, readKinds(table)).getOrElse(attribute.toLowerCase, ValueKind.Unknown)
+  }
+
+  private def readKinds(table: String): Map[String, ValueKind] = failingClearly {
+    val statement = connection.createStatement
+    try {
+      val columns = statement.executeQuery(s"SHOW COLUMNS FROM $table")
+      Iterator.continually(columns).takeWhile(_.next())
+        .map(column => column.getString(1).toLowerCase -> ValueKind.ofPrestoType(column.getString(2))).toMap
+    } finally statement.close()
   }
 
   /** Executes a query, only once, until its last result */

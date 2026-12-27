@@ -182,6 +182,37 @@ class SqlWriterTest {
     assertEquals("t.\"id\" > 5", where(transformed("product"), PrestoDialect)) // The source has the type
   }
 
+  private def onPresto(plan: Plan, types: (String, String)*): String = {
+    val kinds = types.toMap.mapValues(ValueKind.ofPrestoType)
+    new SqlWriter(PrestoDialect, _.path, new ValueKinds((source, _) => kinds(source.path))).write(plan)
+  }
+
+  @Test def joinsTextWithNumbersInPresto(): Unit = {
+    def condition(left: String, right: String): String =
+      onPresto(Join(csv("product"), transformed("offer")), "product" -> left, "offer" -> right).split("\nON ").last
+
+    assertEquals("""l."p" = CAST(r."p" AS VARCHAR)""", condition("varchar(5)", "integer"))
+    assertEquals("""CAST(l."p" AS VARCHAR) = r."p"""", condition("bigint", "varchar"))
+    assertEquals("""TRY_CAST(l."p" AS DOUBLE) = r."p"""", condition("varchar", "double"))
+    assertEquals("""l."p" = TRY_CAST(r."p" AS DOUBLE)""", condition("decimal(5,2)", "char(3)"))
+    // Presto compares these by itself
+    Seq("varchar(5)" -> "varchar", "integer" -> "bigint", "integer" -> "double", "date" -> "date").foreach { case (left, right) =>
+      assertEquals("""l."p" = r."p"""", condition(left, right))
+    }
+  }
+
+  @Test def unitesTextWithNumbersInPresto(): Unit =
+    assertEquals(
+      """SELECT t."p" AS "p"
+        |FROM (SELECT t."id" AS "p"
+        |FROM product AS t
+        |WHERE t."id" IS NOT NULL
+        |UNION ALL
+        |SELECT CAST(t."id" AS VARCHAR) AS "p"
+        |FROM offer AS t
+        |WHERE t."id" IS NOT NULL) AS t""".stripMargin,
+      onPresto(Union(Seq(transformed("product"), transformed("offer"))), "product" -> "varchar", "offer" -> "bigint"))
+
   @Test def scalesTextAsIntegers(): Unit =
     assertSql(
       """SELECT CONCAT('x', CAST((TRY_CAST(t."id" AS BIGINT) + 1) AS VARCHAR)) AS "p"
